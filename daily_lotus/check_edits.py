@@ -1,3 +1,7 @@
+"""Monitor posted occurrences for Wikidata edits and post signed Mastodon thread replies."""
+
+from __future__ import annotations
+
 import argparse
 import json
 import logging
@@ -6,9 +10,15 @@ from hashlib import sha256
 from pathlib import Path
 from typing import cast
 
+import requests
+from mastodon.errors import MastodonError
+
+from daily_lotus.edit_formatter import MAX_TOOT_LENGTH, format_unified_summary
 from daily_lotus.log import PostRecord, load_extended_log, merge_extended_log
 from daily_lotus.logging_config import add_logging_args, configure_logging_from_args
 from daily_lotus.mastodon_client import post_to_mastodon
+from daily_lotus.sparql import build_depict_fallback_urls
+from daily_lotus.validation import DailyLotusError, is_valid_smiles
 from daily_lotus.wikidata_query import (
     build_depict_url,
     fetch_current_labels,
@@ -20,112 +30,38 @@ from daily_lotus.wikidata_query import (
     occurrence_still_exists,
 )
 
+__all__ = [
+    "DEBUG_LOG_FILE",
+    "LOG_FILE",
+    "MAX_TOOT_LENGTH",
+    "build_arg_parser",
+    "check_edits",
+    "format_unified_summary",
+    "get_label_changes",
+    "get_smiles_change",
+    "initialize_last_checked_labels",
+    "main",
+    "process_entry",
+    "was_occurrence_deleted",
+]
+
 logger = logging.getLogger("daily_lotus.check_edits")
 
 LOG_FILE = Path("posted_log_extended.json")
 DEBUG_LOG_FILE = Path("posted_log_extended.dryrun.json")
-MAX_TOOT_LENGTH = 500
 
-
-def _format_change_line(field: str, old: str, new: str, *, compact_smiles: bool = False) -> str:
-    if field == "smiles":
-        if compact_smiles:
-            return "• SMILES structure updated (see attached depiction)"
-        return f"• SMILES changed: “{old}” → “{new}”"
-    label = {"compound": "compound", "taxon": "taxon", "reference": "reference"}[field]
-    return f"• {label} label changed: “{old}” → “{new}”"
-
-
-def _build_summary_text(
-    changes: list[tuple[str, str, str]],
-    editors: list[str],
-    deleted: bool,
-    compound_label: str,
-    taxon_label: str,
-    compound_qid: str,
-    *,
-    compact_smiles: bool = False,
-) -> str:
-    lines = []
-
-    if deleted:
-        lines.append("💀 This occurrence is no longer listed on Wikidata.\n")
-        lines.append(f"The claim that {compound_label} was found in {taxon_label} has been removed.\n")
-    else:
-        lines.append("🛠️ This occurrence was edited on Wikidata:")
-
-    for field, old, new in changes:
-        lines.append(_format_change_line(field, old, new, compact_smiles=compact_smiles))
-
-    if editors:
-        mentions = ", ".join(f"[{e}](https://www.wikidata.org/wiki/User:{e})" for e in sorted(set(editors)))
-        lines.append(f"\n🧑‍🔧 Edited by: {mentions}")
-
-    lines.append(f"\n✏️ [Improve it on Wikidata](https://www.wikidata.org/wiki/{compound_qid}#P703)")
-    lines.append("\n#DailyNPedit")
-    return "\n".join(lines)
-
-
-def format_unified_summary(
-    changes: list[tuple[str, str, str]],
-    editors: list[str],
-    deleted: bool,
-    compound_label: str,
-    taxon_label: str,
-    compound_qid: str,
-) -> str:
-    """Format a Mastodon reply summarizing detected Wikidata edits.
-
-    Parameters
-    ----------
-    changes : list[tuple[str, str, str]]
-        Detected ``(field, old_value, new_value)`` tuples.
-    editors : list[str]
-        Wikidata editors responsible for the detected changes.
-    deleted : bool
-        Whether the ``P703`` occurrence statement was removed.
-    compound_label : str
-        Stored compound label.
-    taxon_label : str
-        Stored taxon label.
-    compound_qid : str
-        Compound Wikidata QID.
-
-    Returns
-    -------
-    str
-        Formatted status message (compact SMILES notice if longer than 500 characters).
-    """
-    summary = _build_summary_text(
-        changes,
-        editors,
-        deleted,
-        compound_label,
-        taxon_label,
-        compound_qid,
-        compact_smiles=False,
-    )
-    if len(summary) > MAX_TOOT_LENGTH and any(field == "smiles" for field, _, _ in changes):
-        return _build_summary_text(
-            changes,
-            editors,
-            deleted,
-            compound_label,
-            taxon_label,
-            compound_qid,
-            compact_smiles=True,
-        )
-    return summary
+_ENTRY_CHECK_ERRORS = (
+    DailyLotusError,
+    MastodonError,
+    requests.RequestException,
+    OSError,
+    ValueError,
+    KeyError,
+)
 
 
 def initialize_last_checked_labels(entry: PostRecord) -> None:
-    """Ensure the entry has the *_label_last_checked fields initialized.
-
-    Parameters
-    ----------
-    entry : PostRecord
-        Entry.
-    """
+    """Ensure ``entry`` has baseline ``*_last_checked`` fields initialized."""
     if "compound_label_last_checked" not in entry:
         entry["compound_label_last_checked"] = entry.get("compound_label", "")
     if "taxon_label_last_checked" not in entry:
@@ -137,36 +73,20 @@ def initialize_last_checked_labels(entry: PostRecord) -> None:
 
 
 def was_occurrence_deleted(entry: PostRecord, since: datetime) -> str | None:
-    """Check if the P703 (found in taxon) statement is still present.
-
-    Parameters
-    ----------
-    entry : PostRecord
-        Entry.
-    since : datetime
-        Since.
-
-    Returns
-    -------
-    str | None
-        P703 claim, or ``None`` if no deletion event is detected.
-    """
+    """Check whether the ``P703`` statement was removed and attribute the editor if so."""
     occurrence_exists = occurrence_still_exists(entry["compound_qid"], entry["taxon_qid"])
 
-    # Check for P703 relationship removal
     if not occurrence_exists:
         if entry.get("p703_exists_last_checked", True):
             logger.info("❌ Occurrence was deleted from Wikidata!")
             editor = find_p703_removal_editor(entry["compound_qid"], entry["taxon_qid"], since)
             if editor:
                 logger.info("👤 P703 deleted by: %s", editor)
-            entry["p703_exists_last_checked"] = False  # Store the status of the relationship
+            entry["p703_exists_last_checked"] = False
             return editor
-    else:
-        # If the relationship is added back, update the status
-        if entry.get("p703_exists_last_checked", False) is False:
-            logger.info("✔️ P703 added back to the occurrence.")
-            entry["p703_exists_last_checked"] = True  # Update status to True
+    elif entry.get("p703_exists_last_checked", False) is False:
+        logger.info("✔️ P703 added back to the occurrence.")
+        entry["p703_exists_last_checked"] = True
     return None
 
 
@@ -180,11 +100,11 @@ def _set_last_checked_label(entry: PostRecord, field: str, value: str) -> None:
 
 
 def get_label_changes(entry: PostRecord, since: datetime) -> tuple[list[tuple[str, str, str]], list[str]]:
+    """Detect English label updates for compound, taxon, and reference entities."""
     changes: list[tuple[str, str, str]] = []
     editors: list[str] = []
     result = fetch_current_labels(entry["compound_qid"], entry["taxon_qid"], entry["reference_qid"])
 
-    # For each label (compound, taxon, reference), compare the current value with the last checked value
     fields = [
         (
             "compound",
@@ -236,24 +156,14 @@ def get_smiles_change(
     entry: PostRecord,
     since: datetime,
 ) -> tuple[tuple[str, str, str] | None, str | None, bool]:
-    """Check whether the compound's SMILES (``P2017`` / ``P233``) changed since the last check.
+    """Check whether the compound's valid SMILES changed since the last check."""
+    raw_new_smiles = fetch_current_smiles(entry["compound_qid"])
+    if raw_new_smiles and not is_valid_smiles(raw_new_smiles):
+        logger.warning("⚠️ Ignoring malformed SMILES returned for %s.", entry["compound_qid"])
+        new_smiles = ""
+    else:
+        new_smiles = raw_new_smiles
 
-    For legacy log entries without ``smiles`` or ``smiles_last_checked``, initializes
-    ``smiles_last_checked`` silently without raising an edit event.
-
-    Parameters
-    ----------
-    entry : PostRecord
-        Extended post log entry.
-    since : datetime
-        Timestamp from which to inspect Wikidata revisions.
-
-    Returns
-    -------
-    tuple[tuple[str, str, str] | None, str | None, bool]
-        ``(change_tuple, editor_username, baseline_initialized)``.
-    """
-    new_smiles = fetch_current_smiles(entry["compound_qid"])
     last_checked_smiles = entry.get("smiles_last_checked")
 
     if last_checked_smiles is None:
@@ -292,37 +202,36 @@ def _post_edit_reply(
         logger.info("💤 Dry run: not posting to Mastodon.")
         return
 
-    image_url = build_depict_url(new_smiles) if new_smiles else None
+    valid_smiles = new_smiles if new_smiles and is_valid_smiles(new_smiles) else None
+    image_url = build_depict_url(valid_smiles) if valid_smiles else None
+    fallback_urls = build_depict_fallback_urls(valid_smiles)[1:] if valid_smiles else ()
     image_alt_text = (
         f"Updated chemical structure of {entry['compound_label']} displaying atoms and bonds." if image_url else None
     )
-    event = json.dumps([entry["toot_id"], _parse_since_timestamp(entry).isoformat(), reply, new_smiles])
+    event = json.dumps([entry["toot_id"], _parse_since_timestamp(entry).isoformat(), reply, valid_smiles])
     idempotency_key = sha256(event.encode()).hexdigest()
-    post_to_mastodon(
-        reply,
-        image_url=image_url,
-        image_alt_text=image_alt_text,
-        in_reply_to_id=entry["toot_id"],
-        idempotency_key=idempotency_key,
-    )
+    if fallback_urls:
+        post_to_mastodon(
+            reply,
+            image_url=image_url,
+            image_alt_text=image_alt_text,
+            image_fallback_urls=fallback_urls,
+            in_reply_to_id=entry["toot_id"],
+            idempotency_key=idempotency_key,
+        )
+    else:
+        post_to_mastodon(
+            reply,
+            image_url=image_url,
+            image_alt_text=image_alt_text,
+            in_reply_to_id=entry["toot_id"],
+            idempotency_key=idempotency_key,
+        )
     entry["last_reply_timestamp"] = datetime.now(tz=timezone.utc).isoformat()
 
 
 def process_entry(entry: PostRecord, dry_run: bool) -> bool:
-    """Inspect a single posted occurrence for Wikidata edits and reply if editors are found.
-
-    Parameters
-    ----------
-    entry : PostRecord
-        Extended post log entry.
-    dry_run : bool
-        When ``True``, preview replies without posting to Mastodon.
-
-    Returns
-    -------
-    bool
-        ``True`` if the entry state was modified and should be saved, ``False`` otherwise.
-    """
+    """Inspect a single posted occurrence for Wikidata edits and reply if editors are found."""
     logger.info("\n🔎 Checking %s + %s + %s", entry["compound_qid"], entry["taxon_qid"], entry["reference_qid"])
 
     if not entry.get("toot_id"):
@@ -383,7 +292,6 @@ def process_entry(entry: PostRecord, dry_run: bool) -> bool:
     )
     logger.info("📣 Replying with:\n%s", reply)
 
-    # We only post if editors are logged
     if not editors:
         logger.warning("⚠️ No editors found, not posting to Mastodon.")
         return False
@@ -404,7 +312,7 @@ def check_edits(dry_run: bool = False) -> None:
         try:
             if process_entry(working_copy, dry_run=dry_run):
                 edited[index] = working_copy
-        except Exception:
+        except _ENTRY_CHECK_ERRORS:
             logger.exception("❌ Failed checking edits for %s", entry.get("compound_qid", "unknown"))
 
     if edited != original:
@@ -415,10 +323,22 @@ def check_edits(dry_run: bool = False) -> None:
             logger.info("📝 Updated log with new reply timestamps.")
 
 
-if __name__ == "__main__":
+def build_arg_parser() -> argparse.ArgumentParser:
+    """Construct the CLI argument parser for ``daily_lotus.check_edits``."""
     parser = argparse.ArgumentParser(description="Check for Wikidata edits and reply on Mastodon.")
     parser.add_argument("--dry-run", action="store_true", help="Print reply messages without posting to Mastodon.")
     add_logging_args(parser, "check_edits.log")
-    args = parser.parse_args()
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI entry point for checking Wikidata edits."""
+    parser = build_arg_parser()
+    args = parser.parse_args(argv)
     configure_logging_from_args(args, "check_edits.log")
     check_edits(dry_run=args.dry_run)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

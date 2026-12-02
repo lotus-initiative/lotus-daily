@@ -285,7 +285,7 @@ def test_check_edits_isolates_per_entry_failures(monkeypatch, tmp_path: Path) ->
     def fake_process(entry: PostRecord, *, dry_run: bool) -> bool:
         seen.append(entry["compound_qid"])
         if entry["compound_qid"] == "Q1":
-            raise RuntimeError("boom")
+            raise wikidata_query.SparqlQueryError()
         return False
 
     monkeypatch.setattr(check_edits, "process_entry", fake_process)

@@ -72,7 +72,11 @@ def test_request_with_retry_respects_retry_after_and_fails_fast_on_404(monkeypat
 
     monkeypatch.setattr(session, "request", fake_request)
     resp = http_client.request_with_retry(
-        "GET", "https://example.org/data", session=session, max_retries=3, retry_delay=1.0
+        "GET",
+        "https://example.org/data",
+        session=session,
+        max_retries=3,
+        retry_delay=1.0,
     )
     assert resp.content == b"ok"
     assert calls == 3
@@ -88,7 +92,11 @@ def test_request_with_retry_respects_retry_after_and_fails_fast_on_404(monkeypat
     monkeypatch.setattr(session, "request", fail_404)
     with pytest.raises(requests.HTTPError):
         http_client.request_with_retry(
-            "GET", "https://example.org/missing", session=session, max_retries=3, retry_delay=1.0
+            "GET",
+            "https://example.org/missing",
+            session=session,
+            max_retries=3,
+            retry_delay=1.0,
         )
     assert fast_fail_calls == 1
 
@@ -108,7 +116,10 @@ def test_request_json_with_retry_handles_malformed_and_non_dict_json(monkeypatch
 
     monkeypatch.setattr(session, "request", flaky_json)
     payload = http_client.request_json_with_retry(
-        "https://example.org/api", session=session, max_retries=3, retry_delay=0.0
+        "https://example.org/api",
+        session=session,
+        max_retries=3,
+        retry_delay=0.0,
     )
     assert payload == {"ok": True}
     assert attempts == 3

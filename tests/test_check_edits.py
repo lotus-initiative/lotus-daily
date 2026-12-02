@@ -3,6 +3,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import requests
 from mastodon.errors import MastodonNetworkError
 
 from daily_lotus import check_edits, log, mastodon_client, wikidata_query
@@ -285,9 +286,47 @@ def test_check_edits_isolates_per_entry_failures(monkeypatch, tmp_path: Path) ->
     def fake_process(entry: PostRecord, *, dry_run: bool) -> bool:
         seen.append(entry["compound_qid"])
         if entry["compound_qid"] == "Q1":
-            raise wikidata_query.SparqlQueryError()
+            raise requests.ConnectionError("boom")
         return False
 
     monkeypatch.setattr(check_edits, "process_entry", fake_process)
     check_edits.check_edits(dry_run=True)
     assert seen == ["Q1", "Q4"]
+
+
+def test_format_unified_summary_clamps_huge_labels_and_ignores_malformed_smiles(monkeypatch) -> None:
+    huge = check_edits.format_unified_summary(
+        changes=[
+            ("compound", "A" * 300, "B" * 300),
+            ("taxon", "C" * 200, "D" * 200),
+        ],
+        editors=[f"Curator{i}" for i in range(25)],
+        deleted=False,
+        compound_label="A" * 300,
+        taxon_label="C" * 200,
+        compound_qid="Q123",
+    )
+    assert len(huge) <= 500
+    assert "#DailyNPedit" in huge
+
+    entry: PostRecord = {
+        "compound_qid": "Q1",
+        "taxon_qid": "Q2",
+        "reference_qid": "Q3",
+        "compound_label": "Verbenone",
+        "compound_label_last_checked": "Verbenone",
+        "taxon_label": "Artemisia",
+        "taxon_label_last_checked": "Artemisia",
+        "reference_label": "Paper",
+        "reference_label_last_checked": "Paper",
+        "toot_id": "111",
+        "timestamp": "2025-05-01T00:00:00+00:00",
+        "last_reply_timestamp": "2025-05-01T00:00:00+00:00",
+        "p703_exists_last_checked": True,
+        "smiles": "CC",
+        "smiles_last_checked": "CC",
+    }
+    monkeypatch.setattr(check_edits, "fetch_current_smiles", lambda qid: "INVALID SMILES (((")
+    change, editor, initialized = check_edits.get_smiles_change(entry, datetime(2025, 5, 1, tzinfo=UTC))
+    assert (change, editor, initialized) == (None, None, False)
+    assert entry["smiles_last_checked"] == "CC"

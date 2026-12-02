@@ -1,35 +1,63 @@
+"""Image download, SVG-to-PNG conversion, fallback selection, and media preparation."""
+
+from __future__ import annotations
+
 import logging
-import time
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from io import BytesIO
 
 import requests
 
+from daily_lotus.http_client import USER_AGENT, request_with_retry
+from daily_lotus.validation import MediaFetchError, normalize_alt_text
+
+__all__ = [
+    "USER_AGENT",
+    "MediaItem",
+    "ResolvedMedia",
+    "fetch_image",
+    "fetch_image_with_fallbacks",
+    "resolve_media_items",
+]
+
 logger = logging.getLogger(__name__)
 
-USER_AGENT = "DailyLotusBot/0.1 (https://earthmetabolome.org/; contact@earthmetabolome.org)"
-_RETRYABLE_STATUS_CODES = {408, 429, 500, 502, 503, 504}
+
+@dataclass(frozen=True)
+class MediaItem:
+    """Declarative media descriptor with optional fallback URLs."""
+
+    url: str
+    alt_text: str | None = None
+    fallback_urls: tuple[str, ...] = ()
 
 
-def _is_retryable_request_error(exc: requests.RequestException) -> bool:
-    response = getattr(exc, "response", None)
-    if response is None:
-        return True
-    return response.status_code in _RETRYABLE_STATUS_CODES
+@dataclass(frozen=True)
+class ResolvedMedia:
+    """Downloaded and normalized binary media payload ready for upload."""
+
+    data: bytes
+    mime_type: str
+    alt_text: str | None = None
 
 
-def _download_image_once(url: str, *, timeout: int) -> tuple[bytes, str]:
-    headers = {"User-Agent": USER_AGENT}
-    response = requests.get(url, headers=headers, allow_redirects=True, timeout=timeout)
-    response.raise_for_status()
-    content_type = response.headers.get("Content-Type", "image/jpeg")
-    if url.lower().endswith(".svg") or "image/svg+xml" in content_type.lower():
+def _convert_svg_to_png(svg_bytes: bytes, url: str) -> tuple[bytes, str]:
+    try:
         from cairosvg import svg2png
+    except ImportError as exc:
+        raise MediaFetchError(url, "cairosvg unavailable") from exc
 
-        png = BytesIO()
-        svg2png(bytestring=response.content, write_to=png)
-        return png.getvalue(), "image/png"
-    mime_type = content_type.split(";", 1)[0].strip() or "image/jpeg"
-    return response.content, mime_type
+    png = BytesIO()
+    try:
+        svg2png(bytestring=svg_bytes, write_to=png)
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise MediaFetchError(url, str(exc)) from exc
+
+    png_bytes = png.getvalue()
+    if not png_bytes:
+        raise MediaFetchError(url, "empty PNG after SVG conversion")
+    return png_bytes, "image/png"
 
 
 def fetch_image(
@@ -38,34 +66,89 @@ def fetch_image(
     max_retries: int = 3,
     retry_delay: float = 2.0,
     timeout: int = 30,
+    session: requests.Session | None = None,
 ) -> tuple[bytes, str]:
-    """Download an image from ``url``, converting SVGs to PNG with retries.
+    """Download an image from ``url``, converting SVGs to PNG with retries."""
+    response = request_with_retry(
+        "GET",
+        url,
+        session=session,
+        max_retries=max_retries,
+        retry_delay=retry_delay,
+        timeout=timeout,
+        allow_redirects=True,
+    )
+    if not response.content:
+        raise MediaFetchError(url, "empty image payload")
 
-    Parameters
-    ----------
-    url : str
-        Source image URL.
-    max_retries : int
-        Maximum download attempts on transient failures.
-    retry_delay : float
-        Base delay in seconds for exponential backoff between attempts.
-    timeout : int
-        HTTP request timeout in seconds.
+    content_type = response.headers.get("Content-Type", "image/jpeg")
+    if url.lower().endswith(".svg") or "image/svg+xml" in content_type.lower():
+        return _convert_svg_to_png(response.content, url)
 
-    Returns
-    -------
-    tuple[bytes, str]
-        Raw image bytes and normalized MIME type.
-    """
-    attempts = max(1, max_retries)
-    for attempt in range(attempts):
+    mime_type = content_type.split(";", 1)[0].strip() or "image/jpeg"
+    return response.content, mime_type
+
+
+def fetch_image_with_fallbacks(
+    urls: Sequence[str],
+    *,
+    max_retries: int = 3,
+    retry_delay: float = 2.0,
+    timeout: int = 30,
+    session: requests.Session | None = None,
+) -> tuple[bytes, str]:
+    """Try fetching an image from ``urls`` in order until one succeeds."""
+    if not urls:
+        raise ValueError(urls)
+
+    last_error: Exception | None = None
+    for index, url in enumerate(urls):
         try:
-            return _download_image_once(url, timeout=timeout)
-        except requests.RequestException as exc:
-            if not _is_retryable_request_error(exc) or attempt + 1 >= attempts:
-                raise
-            logger.warning("Image fetch failed for %s (attempt %d/%d): %s", url, attempt + 1, attempts, exc)
-            if retry_delay > 0:
-                time.sleep(retry_delay * (2**attempt))
+            return fetch_image(
+                url,
+                max_retries=max_retries,
+                retry_delay=retry_delay,
+                timeout=timeout,
+                session=session,
+            )
+        except (requests.RequestException, MediaFetchError) as exc:
+            last_error = exc
+            if index + 1 < len(urls):
+                logger.warning("Image source %s failed (%s); trying fallback URL.", url, exc)
 
-    raise RuntimeError(url)  # pragma: no cover
+    if last_error is not None:
+        raise last_error
+    raise RuntimeError(urls)  # pragma: no cover
+
+
+def resolve_media_items(
+    items: Sequence[MediaItem],
+    *,
+    max_alt_text_length: int,
+    max_items: int,
+    max_retries: int = 3,
+    retry_delay: float = 2.0,
+    fetcher: Callable[..., tuple[bytes, str]] | None = None,
+) -> list[ResolvedMedia]:
+    """Download and normalize a bounded list of media items."""
+    if len(items) > max_items:
+        raise ValueError(len(items))
+
+    resolved: list[ResolvedMedia] = []
+    for item in items:
+        if fetcher is not None:
+            data, mime_type = fetcher(item.url, max_retries=max_retries, retry_delay=retry_delay)
+        else:
+            data, mime_type = fetch_image_with_fallbacks(
+                (item.url, *item.fallback_urls),
+                max_retries=max_retries,
+                retry_delay=retry_delay,
+            )
+        resolved.append(
+            ResolvedMedia(
+                data=data,
+                mime_type=mime_type,
+                alt_text=normalize_alt_text(item.alt_text, max_length=max_alt_text_length),
+            ),
+        )
+    return resolved

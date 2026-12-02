@@ -134,7 +134,15 @@ def test_fetch_image_retries_and_converts_svg(monkeypatch) -> None:
         def raise_for_status(self) -> None:
             pass
 
-    def fake_get(url: str, *, headers: dict[str, str], allow_redirects: bool, timeout: int) -> FakeResponse:
+    def fake_request(
+        self: requests.Session,
+        method: str,
+        url: str,
+        *,
+        allow_redirects: bool,
+        timeout: int,
+    ) -> FakeResponse:
+        assert method == "GET"
         nonlocal attempts
         attempts += 1
         if attempts == 1:
@@ -146,7 +154,7 @@ def test_fetch_image_retries_and_converts_svg(monkeypatch) -> None:
         assert b"<svg" in bytestring
         write_to.write(b"\x89PNG\r\n\x1a\nFAKEPNG")
 
-    monkeypatch.setattr(mastodon_client.requests, "get", fake_get)
+    monkeypatch.setattr(requests.Session, "request", fake_request)
     monkeypatch.setitem(sys.modules, "cairosvg", SimpleNamespace(svg2png=fake_svg2png))
 
     img_bytes, mime = mastodon_client.fetch_image(

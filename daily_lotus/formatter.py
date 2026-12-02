@@ -1,5 +1,7 @@
 import logging
 
+from daily_lotus.validation import choose_indefinite_article
+
 logger = logging.getLogger(__name__)
 
 MAX_TOOT_LENGTH = 500
@@ -11,10 +13,6 @@ class MessageTooLongError(ValueError):
 
     def __init__(self) -> None:
         super().__init__("🧨 Message too long even after all shortening steps.")
-
-
-def _choose_article(word: str) -> str:
-    return "an" if word and word[0].lower() in "aeiou" else "a"
 
 
 def compose_message(
@@ -64,7 +62,7 @@ def compose_message(
         Formatted Mastodon post text.
     """
     resolved_header = header or DEFAULT_HEADER
-    article = _choose_article(kingdom_label)
+    article = choose_indefinite_article(kingdom_label)
     full_reference = f"{reference} [https://www.wikidata.org/wiki/{reference_qid}]"
     short_reference = f"[https://www.wikidata.org/wiki/{reference_qid}]"
 

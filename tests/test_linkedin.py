@@ -7,7 +7,7 @@ from typing import Any
 import requests
 
 import run_bot
-from daily_lotus import linkedin, log, media
+from daily_lotus import linkedin, log
 
 
 def test_is_linkedin_configured(monkeypatch) -> None:
@@ -185,11 +185,20 @@ def test_post_occurrence_to_linkedin_converts_svg_to_png(monkeypatch) -> None:
         def __init__(self, content: bytes, content_type: str) -> None:
             self.content = content
             self.headers = {"Content-Type": content_type}
+            self.status_code = 200
 
         def raise_for_status(self) -> None:
             pass
 
-    def fake_get(url: str, *, headers: dict[str, str], allow_redirects: bool, timeout: int) -> FakeGetResponse:
+    def fake_request(
+        self: requests.Session,
+        method: str,
+        url: str,
+        *,
+        allow_redirects: bool,
+        timeout: int,
+    ) -> FakeGetResponse:
+        assert method == "GET"
         if url.endswith(".svg"):
             return FakeGetResponse(b"<svg></svg>", "image/svg+xml; charset=utf-8")
         return FakeGetResponse(b"JPGDATA", "image/jpeg")
@@ -205,7 +214,7 @@ def test_post_occurrence_to_linkedin_converts_svg_to_png(monkeypatch) -> None:
         captured_items.extend(image_items)
         return {"post_id": "urn:li:share:888"}
 
-    monkeypatch.setattr(media.requests, "get", fake_get)
+    monkeypatch.setattr(requests.Session, "request", fake_request)
     monkeypatch.setitem(sys.modules, "cairosvg", SimpleNamespace(svg2png=fake_svg2png))
     monkeypatch.setattr(linkedin, "post_to_linkedin", fake_post_to_linkedin)
 

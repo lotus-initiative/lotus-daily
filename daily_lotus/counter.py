@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from daily_lotus.log import load_extended_log, load_log, write_json_atomic
+from daily_lotus.sparql import extract_bindings
 from daily_lotus.wikidata_query import (
     QLEVER_ENDPOINT,
     SPARQL_PREFIXES,
@@ -103,10 +104,13 @@ def fetch_total_occurrences(
         max_retries=max_retries,
         retry_delay=retry_delay,
     )
-    bindings = raw.get("results", {}).get("bindings", [])
-    if not bindings or "count" not in bindings[0]:
+    bindings = extract_bindings(raw)
+    if not bindings or not isinstance(bindings[0].get("count"), dict):
         raise SparqlQueryError()
-    return int(bindings[0]["count"]["value"])
+    total = int(bindings[0]["count"]["value"])
+    if total <= 0:
+        raise SparqlQueryError()
+    return total
 
 
 def count_posted_occurrences() -> int:

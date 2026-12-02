@@ -1,18 +1,7 @@
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 
-_SPARQL_PREFIXES = """
-PREFIX wd: <http://www.wikidata.org/entity/>
-PREFIX wdt: <http://www.wikidata.org/prop/direct/>
-PREFIX p: <http://www.wikidata.org/prop/>
-PREFIX ps: <http://www.wikidata.org/prop/statement/>
-PREFIX prov: <http://www.w3.org/ns/prov#>
-PREFIX pr: <http://www.wikidata.org/prop/reference/>
-PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
-PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
-""".strip()
-
-_WD_SCHOLARLY_ENDPOINT = "https://query-scholarly-next.wikidata.org/sparql"
+from daily_lotus.sparql import SPARQL_PREFIXES, WD_SCHOLARLY_ENDPOINT
 
 
 class UnknownThemeError(ValueError):
@@ -187,9 +176,9 @@ def _build_freshest_candidate_query(
     cutoff_literal = f'"{cutoff_year}-01-01T00:00:00Z"^^xsd:dateTime'
     if use_scholarly_service:
         return f"""
-        {_SPARQL_PREFIXES}
+        {SPARQL_PREFIXES}
         SELECT DISTINCT ?compound WHERE {{
-          SERVICE <{_WD_SCHOLARLY_ENDPOINT}> {{
+          SERVICE <{WD_SCHOLARLY_ENDPOINT}> {{
             SELECT ?reference ?pub_date WHERE {{
               ?reference wdt:P577 ?pub_date .
               FILTER(?pub_date >= {cutoff_literal})
@@ -207,7 +196,7 @@ def _build_freshest_candidate_query(
         """
 
     return f"""
-    {_SPARQL_PREFIXES}
+    {SPARQL_PREFIXES}
     SELECT DISTINCT ?compound WHERE {{
       ?compound wdt:P233 [] ;
                 p:P703 ?stmt .
@@ -258,7 +247,7 @@ def build_theme_candidate_query(
 
     extra = "\n      ".join(clauses)
     return f"""
-    {_SPARQL_PREFIXES}
+    {SPARQL_PREFIXES}
     SELECT DISTINCT ?compound WHERE {{
       ?compound wdt:P703 ?taxon ;
                 wdt:P233 [] .
@@ -303,7 +292,7 @@ def build_theme_details_clause(
     if cutoff is not None:
         date_filter = f'?reference wdt:P577 ?pub_date . FILTER(?pub_date >= "{cutoff}-01-01T00:00:00Z"^^xsd:dateTime)'
         if use_scholarly_service:
-            clauses.append(f"SERVICE <{_WD_SCHOLARLY_ENDPOINT}> {{\n        {date_filter}\n      }}")
+            clauses.append(f"SERVICE <{WD_SCHOLARLY_ENDPOINT}> {{\n        {date_filter}\n      }}")
         else:
             clauses.append(date_filter)
 

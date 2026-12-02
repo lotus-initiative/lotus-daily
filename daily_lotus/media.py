@@ -96,14 +96,18 @@ def fetch_image_with_fallbacks(
     retry_delay: float = 2.0,
     timeout: int = 30,
     session: requests.Session | None = None,
+    fetcher: Callable[..., tuple[bytes, str]] | None = None,
 ) -> tuple[bytes, str]:
     """Try fetching an image from ``urls`` in order until one succeeds."""
     if not urls:
         raise ValueError(urls)
 
+    active_fetcher = fetcher if fetcher is not None else fetch_image
     last_error: Exception | None = None
     for index, url in enumerate(urls):
         try:
+            if fetcher is not None:
+                return active_fetcher(url, max_retries=max_retries, retry_delay=retry_delay)
             return fetch_image(
                 url,
                 max_retries=max_retries,
@@ -136,14 +140,12 @@ def resolve_media_items(
 
     resolved: list[ResolvedMedia] = []
     for item in items:
-        if fetcher is not None:
-            data, mime_type = fetcher(item.url, max_retries=max_retries, retry_delay=retry_delay)
-        else:
-            data, mime_type = fetch_image_with_fallbacks(
-                (item.url, *item.fallback_urls),
-                max_retries=max_retries,
-                retry_delay=retry_delay,
-            )
+        data, mime_type = fetch_image_with_fallbacks(
+            (item.url, *item.fallback_urls),
+            max_retries=max_retries,
+            retry_delay=retry_delay,
+            fetcher=fetcher,
+        )
         resolved.append(
             ResolvedMedia(
                 data=data,

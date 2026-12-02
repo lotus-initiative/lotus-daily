@@ -88,6 +88,7 @@ def test_upload_image_uses_rest_endpoint_and_put(monkeypatch) -> None:
 
     class FakeResponse:
         is_redirect = False
+        status_code = 200
 
         def __init__(self, payload: dict[str, Any] | None = None) -> None:
             self._payload = payload or {}
@@ -98,27 +99,19 @@ def test_upload_image_uses_rest_endpoint_and_put(monkeypatch) -> None:
         def json(self) -> dict[str, Any]:
             return self._payload
 
-    def fake_post(url: str, *, headers: dict[str, str], json: dict[str, Any], timeout: int) -> FakeResponse:
-        calls.append(("POST", url, headers))
-        assert json == {"initializeUploadRequest": {"owner": "urn:li:organization:42"}}
-        return FakeResponse({"value": {"uploadUrl": "https://upload.linkedin.com/abc", "image": "urn:li:image:99"}})
-
-    def fake_put(
-        url: str,
-        *,
-        headers: dict[str, str],
-        data: bytes,
-        timeout: int,
-        allow_redirects: bool,
-    ) -> FakeResponse:
-        calls.append(("PUT", url, headers))
-        assert data == b"PNGDATA"
+    def fake_request(self: requests.Session, method: str, url: str, **kwargs: Any) -> FakeResponse:
+        headers = kwargs["headers"]
+        calls.append((method, url, headers))
+        if method == "POST":
+            assert kwargs["json"] == {"initializeUploadRequest": {"owner": "urn:li:organization:42"}}
+            return FakeResponse({"value": {"uploadUrl": "https://upload.linkedin.com/abc", "image": "urn:li:image:99"}})
+        assert method == "PUT"
+        assert kwargs["data"] == b"PNGDATA"
         assert headers["Content-Type"] == "image/png"
-        assert allow_redirects is False
+        assert kwargs["allow_redirects"] is False
         return FakeResponse()
 
-    monkeypatch.setattr(linkedin.requests, "post", fake_post)
-    monkeypatch.setattr(linkedin.requests, "put", fake_put)
+    monkeypatch.setattr(requests.Session, "request", fake_request)
 
     urn = linkedin.upload_image(b"PNGDATA", "image/png", "urn:li:organization:42", "tok-1", "202601")
     assert urn == "urn:li:image:99"
@@ -140,18 +133,26 @@ def test_post_to_linkedin_zero_one_two_images_and_alt_cap(monkeypatch) -> None:
         def raise_for_status(self) -> None:
             pass
 
-    def fake_upload(img_bytes: bytes, mime_type: str, author_urn: str, token: str, version: str) -> str:
+    def fake_upload(
+        img_bytes: bytes,
+        mime_type: str,
+        author_urn: str,
+        token: str,
+        version: str,
+        **kwargs: Any,
+    ) -> str:
         nonlocal urn_counter
         urn_counter += 1
         return f"urn:li:image:{urn_counter}"
 
-    def fake_post(url: str, *, headers: dict[str, str], data: bytes, timeout: int) -> FakePostResponse:
+    def fake_post(self: requests.Session, method: str, url: str, **kwargs: Any) -> FakePostResponse:
+        assert method == "POST"
         assert url == "https://api.linkedin.com/rest/posts"
-        posted_payloads.append(json.loads(data))
+        posted_payloads.append(json.loads(kwargs["data"]))
         return FakePostResponse()
 
     monkeypatch.setattr(linkedin, "upload_image", fake_upload)
-    monkeypatch.setattr(linkedin.requests, "post", fake_post)
+    monkeypatch.setattr(requests.Session, "request", fake_post)
     monkeypatch.setenv("LINKEDIN_ACCESS_TOKEN", "tok")
     monkeypatch.setenv("LINKEDIN_AUTHOR_URN", "urn:li:organization:42")
 

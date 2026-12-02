@@ -1,6 +1,11 @@
+"""Mastodon API client, media upload, idempotent status submission, and publisher adapter."""
+
+from __future__ import annotations
+
 import logging
 import os
 import time
+from collections.abc import Sequence
 from io import BytesIO
 from typing import cast
 from uuid import uuid4
@@ -11,27 +16,60 @@ from mastodon import Mastodon
 from mastodon.errors import MastodonAPIError, MastodonError, MastodonRatelimitError
 from mastodon.return_types import MediaAttachment, Status
 
-from daily_lotus.media import fetch_image
+from daily_lotus.media import MediaItem, fetch_image, resolve_media_items
+from daily_lotus.publishers import PublishRequest, PublishResult
+from daily_lotus.validation import ConfigurationError, PublishError
+
+__all__ = [
+    "MAX_MASTODON_ALT_TEXT_LENGTH",
+    "MAX_MASTODON_MEDIA_COUNT",
+    "MastodonConfigurationError",
+    "MastodonPublisher",
+    "StatusUnconfirmedError",
+    "fetch_image",
+    "get_client",
+    "is_mastodon_configured",
+    "post_to_mastodon",
+]
 
 load_dotenv()
 
 logger = logging.getLogger(__name__)
 
+MAX_MASTODON_ALT_TEXT_LENGTH = 1500
+MAX_MASTODON_MEDIA_COUNT = 4
 _STATUS_RETRY_WINDOW_SECONDS = 50 * 60
+_TRANSIENT_STATUS_ERRORS = (MastodonError, requests.RequestException, OSError, TimeoutError, ValueError)
 
 
-class StatusUnconfirmedError(RuntimeError):
+class MastodonConfigurationError(ConfigurationError):
+    """Raised when required Mastodon credentials are missing or blank."""
+
+    def __init__(self) -> None:
+        super().__init__("MASTODON_ACCESS_TOKEN and MASTODON_API_BASE_URL must be configured.")
+
+
+class StatusUnconfirmedError(PublishError):
     """Mastodon may have published a status without returning its ID."""
 
     def __init__(self) -> None:
         super().__init__("Mastodon did not confirm whether it published the status.")
 
 
+def is_mastodon_configured() -> bool:
+    """Return ``True`` when both ``MASTODON_ACCESS_TOKEN`` and ``MASTODON_API_BASE_URL`` are set."""
+    token = (os.getenv("MASTODON_ACCESS_TOKEN") or "").strip()
+    base_url = (os.getenv("MASTODON_API_BASE_URL") or "").strip()
+    return bool(token and base_url)
+
+
 def get_client() -> Mastodon:
-    return Mastodon(
-        access_token=os.getenv("MASTODON_ACCESS_TOKEN"),
-        api_base_url=os.getenv("MASTODON_API_BASE_URL"),
-    )
+    """Create an authenticated :class:`mastodon.Mastodon` client, failing closed if unconfigured."""
+    token = (os.getenv("MASTODON_ACCESS_TOKEN") or "").strip()
+    base_url = (os.getenv("MASTODON_API_BASE_URL") or "").strip()
+    if not token or not base_url:
+        raise MastodonConfigurationError()
+    return Mastodon(access_token=token, api_base_url=base_url)
 
 
 def _upload_media_with_retry(
@@ -92,12 +130,12 @@ def _submit_status(
                     idempotency_key=idempotency_key,
                 ),
             )
-        except Exception as error:
+        except _TRANSIENT_STATUS_ERRORS as error:
             if _status_was_rejected(error):
                 if attempt:
                     raise StatusUnconfirmedError() from error
                 raise
-            failure = error
+            failure: Exception = error
         else:
             if status and status.get("id"):
                 return status
@@ -111,68 +149,35 @@ def _submit_status(
     raise StatusUnconfirmedError()
 
 
-def post_to_mastodon(
+def _publish_media_items(
     message: str,
-    image_url: str | None = None,
-    taxon_image_url: str | None = None,
-    in_reply_to_id: str | None = None,
-    image_alt_text: str | None = None,
-    taxon_image_alt_text: str | None = None,
+    media_items: Sequence[MediaItem],
     *,
+    in_reply_to_id: str | None = None,
     max_retries: int = 3,
     retry_delay: float = 2.0,
     idempotency_key: str | None = None,
 ) -> Status:
-    """Fetch images, upload media, and publish a status to Mastodon.
-
-    Parameters
-    ----------
-    message : str
-        Status text content.
-    image_url : str | None
-        Optional molecule depiction URL.
-    taxon_image_url : str | None
-        Optional taxon photograph URL.
-    in_reply_to_id : str | None
-        Optional parent toot ID when posting a reply.
-    image_alt_text : str | None
-        Alt text for the molecule image.
-    taxon_image_alt_text : str | None
-        Alt text for the taxon image.
-    max_retries : int
-        Maximum attempts per download, upload or status submission.
-    retry_delay : float
-        Base delay in seconds for exponential backoff.
-    idempotency_key : str | None
-        Stable key for retries of a single logical status. Omit for a fresh status.
-
-    Returns
-    -------
-    Status
-        Confirmed Mastodon status.
-    """
-    pending_media: list[tuple[bytes, str, str | None]] = []
-    if image_url:
-        img_bytes, mime = fetch_image(image_url, max_retries=max_retries, retry_delay=retry_delay)
-        pending_media.append((img_bytes, mime, image_alt_text))
-
-    if taxon_image_url:
-        img_bytes, mime = fetch_image(taxon_image_url, max_retries=max_retries, retry_delay=retry_delay)
-        pending_media.append((img_bytes, mime, taxon_image_alt_text))
-
+    resolved_media = resolve_media_items(
+        media_items,
+        max_alt_text_length=MAX_MASTODON_ALT_TEXT_LENGTH,
+        max_items=MAX_MASTODON_MEDIA_COUNT,
+        max_retries=max_retries,
+        retry_delay=retry_delay,
+        fetcher=fetch_image,
+    )
     client = get_client()
     media_ids = [
         _upload_media_with_retry(
             client,
-            img_bytes,
-            mime,
-            alt_text,
+            item.data,
+            item.mime_type,
+            item.alt_text,
             max_retries=max_retries,
             retry_delay=retry_delay,
         )
-        for img_bytes, mime, alt_text in pending_media
+        for item in resolved_media
     ]
-
     return _submit_status(
         client,
         message,
@@ -181,4 +186,69 @@ def post_to_mastodon(
         idempotency_key=idempotency_key if idempotency_key is not None else uuid4().hex,
         max_retries=max_retries,
         retry_delay=retry_delay,
+    )
+
+
+class MastodonPublisher:
+    """Publisher adapter implementing :class:`~daily_lotus.publishers.Publisher` for Mastodon."""
+
+    name: str = "mastodon"
+
+    def is_configured(self) -> bool:
+        """Return ``True`` when Mastodon API credentials are configured."""
+        return is_mastodon_configured()
+
+    def publish(
+        self,
+        request: PublishRequest,
+        *,
+        max_retries: int = 3,
+        retry_delay: float = 2.0,
+    ) -> PublishResult:
+        """Publish ``request`` to Mastodon and return a normalized :class:`PublishResult`."""
+        status = _publish_media_items(
+            request.text,
+            request.media,
+            in_reply_to_id=request.in_reply_to_id,
+            max_retries=max_retries,
+            retry_delay=retry_delay,
+            idempotency_key=request.idempotency_key,
+        )
+        raw_url = status.get("url")
+        raw_visibility = status.get("visibility")
+        return PublishResult(
+            platform=self.name,
+            post_id=str(status["id"]),
+            url=str(raw_url) if raw_url else None,
+            visibility=str(raw_visibility) if raw_visibility else None,
+        )
+
+
+def post_to_mastodon(
+    message: str,
+    image_url: str | None = None,
+    taxon_image_url: str | None = None,
+    in_reply_to_id: str | None = None,
+    image_alt_text: str | None = None,
+    taxon_image_alt_text: str | None = None,
+    *,
+    image_fallback_urls: Sequence[str] = (),
+    max_retries: int = 3,
+    retry_delay: float = 2.0,
+    idempotency_key: str | None = None,
+) -> Status:
+    """Fetch images, upload media, and publish a status to Mastodon."""
+    media_items: list[MediaItem] = []
+    if image_url:
+        media_items.append(MediaItem(url=image_url, alt_text=image_alt_text, fallback_urls=tuple(image_fallback_urls)))
+    if taxon_image_url:
+        media_items.append(MediaItem(url=taxon_image_url, alt_text=taxon_image_alt_text))
+
+    return _publish_media_items(
+        message,
+        media_items,
+        in_reply_to_id=in_reply_to_id,
+        max_retries=max_retries,
+        retry_delay=retry_delay,
+        idempotency_key=idempotency_key,
     )

@@ -46,7 +46,7 @@ def load_log() -> list[tuple[str, str]]:
 
     with open(LOG_FILE, encoding="utf-8") as f:
         data = json.load(f)
-        return [tuple(item) for item in data]  # Convert list[list[str]] → list[tuple[str, str]]
+        return [tuple(item) for item in data]
 
 
 def load_extended_log(path: Path | str | None = None) -> list["PostRecord"]:
@@ -100,7 +100,7 @@ def was_posted(compound_qid: str, taxon_qid: str) -> bool:
 
 def record_post(compound_qid: str, taxon_qid: str) -> None:
     posted = load_log()
-    posted.append((compound_qid, taxon_qid))  # Use tuple
+    posted.append((compound_qid, taxon_qid))
     write_json_atomic(LOG_FILE, posted)
 
 
@@ -165,3 +165,11 @@ def record_linkedin_post(toot_id: str, linkedin_post_id: str) -> None:
                 break
         else:
             raise KeyError(toot_id)
+
+
+def has_linkedin_post(toot_id: str, path: Path | str | None = None) -> bool:
+    """Return ``True`` if ``toot_id`` already has a recorded LinkedIn post ID."""
+    for record in load_extended_log(path):
+        if record.get("toot_id") == toot_id and bool(record.get("linkedin_post_id")):
+            return True
+    return False

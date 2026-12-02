@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from itertools import pairwise
 from typing import Any, cast
 
@@ -39,7 +39,7 @@ def get_revisions(
 ) -> list[dict[str, Any]]:
     """Fetch Wikidata revisions for ``qid`` since ``since``, prepending parent revision if available."""
     safe_qid = validate_qid(qid)
-    since_utc = since.replace(tzinfo=timezone.utc) if since.tzinfo is None else since.astimezone(timezone.utc)
+    since_utc = since.replace(tzinfo=UTC) if since.tzinfo is None else since.astimezone(UTC)
     url = "https://www.wikidata.org/w/api.php"
     params = {
         "action": "query",

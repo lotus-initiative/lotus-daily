@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 
 from daily_lotus.sparql import SPARQL_PREFIXES, WD_SCHOLARLY_ENDPOINT
 
@@ -133,7 +133,7 @@ def get_theme_for_date(target_date: date | None = None) -> Theme | None:
     Theme | None
         Matching scheduled theme, or ``None`` on Friday through Sunday.
     """
-    resolved = target_date if target_date is not None else datetime.now(tz=timezone.utc).date()
+    resolved = target_date if target_date is not None else datetime.now(tz=UTC).date()
     weekday = resolved.weekday()
     for theme in THEMES.values():
         if theme.weekday == weekday:
@@ -163,7 +163,7 @@ def resolve_reference_year_cutoff(
         return None
     if reference_year_cutoff is not None:
         return reference_year_cutoff
-    resolved_date = reference_date if reference_date is not None else datetime.now(tz=timezone.utc).date()
+    resolved_date = reference_date if reference_date is not None else datetime.now(tz=UTC).date()
     return resolved_date.year - theme.recent_years
 
 

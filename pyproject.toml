@@ -41,6 +41,7 @@ dev = [
   "pytest-cov>=7.1.0",
   "ruff>=0.17.4",
   "tox-uv>=1.37.5",
+  "ty>=1.0.0",
   "types-requests>=2.33.0.20261030",
 ]
 
@@ -60,7 +61,7 @@ source = ["daily_lotus"]
 "cairosvg" = ["cairosvg"]
 
 [tool.mypy]
-files = ["daily_lotus"]
+files = ["daily_lotus", "run_bot.py"]
 disallow_untyped_defs = true
 disallow_any_unimported = true
 no_implicit_optional = true
@@ -74,7 +75,7 @@ ignore_missing_imports = true
 testpaths = ["tests"]
 
 [tool.ruff]
-target-version = "py310"
+target-version = "py313"
 line-length = 120
 fix = true
 
@@ -125,8 +126,11 @@ ignore = [
 [tool.ruff.format]
 preview = true
 
-[tool.setuptools]
-py-modules = ["daily_lotus"]
+[tool.ty.environment]
+python-version = "3.13"
+
+[tool.ty.src]
+include = ["daily_lotus", "run_bot.py", "tests"]
 
 [tool.uv.build-backend]
 module-root = "."

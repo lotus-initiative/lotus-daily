@@ -2,7 +2,7 @@ import argparse
 import json
 import logging
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -147,8 +147,8 @@ def _read_cached_stats(cache_path: Path | None) -> tuple[int, str] | None:
 
 def _cache_age_hours(fetched_at: str) -> float:
     parsed = datetime.fromisoformat(fetched_at)
-    utc_dt = parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
-    return (datetime.now(tz=timezone.utc) - utc_dt).total_seconds() / 3600.0
+    utc_dt = parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+    return (datetime.now(tz=UTC) - utc_dt).total_seconds() / 3600.0
 
 
 def get_occurrence_stats(
@@ -205,7 +205,7 @@ def get_occurrence_stats(
             fetched_at=None,
         )
 
-    fetched_at = datetime.now(tz=timezone.utc).isoformat()
+    fetched_at = datetime.now(tz=UTC).isoformat()
     if cache_path is not None:
         try:
             write_json_atomic(

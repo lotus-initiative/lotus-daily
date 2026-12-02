@@ -6,9 +6,9 @@ import logging
 import math
 import time
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
-from typing import Any, TypeVar, cast
+from typing import Any, cast
 
 import requests
 
@@ -29,7 +29,6 @@ USER_AGENT = "DailyLotusBot/0.1 (https://www.earthmetabolome.org/; contact@earth
 RETRYABLE_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
 _DEFAULT_MAX_DELAY = 60.0
 
-_T = TypeVar("_T")
 _SESSION: requests.Session | None = None
 
 
@@ -63,8 +62,8 @@ def parse_retry_after(header_value: str | None, *, max_delay: float = _DEFAULT_M
         target = parsedate_to_datetime(raw)
     except (TypeError, ValueError):
         return None
-    target_utc = target.replace(tzinfo=timezone.utc) if target.tzinfo is None else target.astimezone(timezone.utc)
-    delta = (target_utc - datetime.now(tz=timezone.utc)).total_seconds()
+    target_utc = target.replace(tzinfo=UTC) if target.tzinfo is None else target.astimezone(UTC)
+    delta = (target_utc - datetime.now(tz=UTC)).total_seconds()
     return min(max(0.0, delta), max_delay)
 
 
@@ -128,14 +127,14 @@ def _parse_json_object(response: requests.Response, url: str) -> dict[str, Any]:
     return cast(dict[str, Any], payload)
 
 
-def _run_with_http_retry(
+def _run_with_http_retry[T](
     url: str,
-    action: Callable[[], _T],
+    action: Callable[[], T],
     *,
     max_retries: int,
     retry_delay: float,
     retry_value_errors: bool = False,
-) -> _T:
+) -> T:
     attempts = max(1, max_retries)
     for attempt in range(attempts):
         try:

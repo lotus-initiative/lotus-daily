@@ -1,5 +1,5 @@
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -53,7 +53,7 @@ def test_get_occurrence_stats_cache_expiry_and_fallback(monkeypatch, tmp_path: P
     assert cached.source == "cache"
     assert cached.total_occurrences == 545_000
 
-    stale_ts = (datetime.now(tz=timezone.utc) - timedelta(hours=48)).isoformat()
+    stale_ts = (datetime.now(tz=UTC) - timedelta(hours=48)).isoformat()
     cache_path.write_text(
         json.dumps({"total_occurrences": 540_000, "fetched_at": stale_ts, "source": "wikidata"}),
         encoding="utf-8",

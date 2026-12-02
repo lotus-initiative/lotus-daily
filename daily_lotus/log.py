@@ -3,7 +3,7 @@ import os
 import tempfile
 from collections.abc import Generator
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NotRequired, TypedDict, cast
 
@@ -133,7 +133,7 @@ def record_post_extended(
     toot_id: str | None,
     smiles: str | None = None,
 ) -> None:
-    now = datetime.now(timezone.utc).isoformat()
+    now = datetime.now(UTC).isoformat()
     record: PostRecord = {
         "compound_qid": compound_qid,
         "taxon_qid": taxon_qid,

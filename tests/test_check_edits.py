@@ -1,5 +1,5 @@
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -48,7 +48,7 @@ def test_get_revisions_passes_rvstart_and_prepends_parentid(monkeypatch) -> None
 
     monkeypatch.setattr(wikidata_query, "_request_json_with_retry", fake_request)
 
-    revs = wikidata_query.get_revisions("Q1", datetime(2025, 5, 1, 8, 0, 0, tzinfo=timezone.utc))
+    revs = wikidata_query.get_revisions("Q1", datetime(2025, 5, 1, 8, 0, 0, tzinfo=UTC))
     assert captured_params["rvstart"] == "2025-05-01T08:00:00Z"
     assert [r["revid"] for r in revs] == [199, 200]
 
@@ -71,7 +71,7 @@ def test_get_smiles_change_editor_handles_p233_p2017_and_upgrade(monkeypatch) ->
     monkeypatch.setattr(wikidata_query, "get_revisions", lambda qid, since: revisions)
     monkeypatch.setattr(wikidata_query, "get_entity_data", lambda qid, revid: entity_by_rev[revid])
 
-    editor = wikidata_query.get_smiles_change_editor("Q1", "CC(O)CC", datetime(2025, 5, 1, tzinfo=timezone.utc))
+    editor = wikidata_query.get_smiles_change_editor("Q1", "CC(O)CC", datetime(2025, 5, 1, tzinfo=UTC))
     assert editor == "ChemCurator"
 
 

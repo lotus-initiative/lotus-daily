@@ -178,10 +178,13 @@ Use the [LinkedIn token
 generator](https://www.linkedin.com/developers/tools/oauth/token-generator) with
 `w_organization_social` while signed in as a Page admin.
 
-Set `LINKEDIN_ACCESS_TOKEN` and `LINKEDIN_AUTHOR_URN` in the deployment's
-private `.env`. LinkedIn receives a copy only after a public Mastodon post is
-confirmed and saved, and the copy links to the original. Use `--no-linkedin` to
-publish only on Mastodon or `--dry-run` to preview both without publishing.
+Set `LINKEDIN_ACCESS_TOKEN` and `LINKEDIN_AUTHOR_URN` (`urn:li:organization:...`
+or `urn:li:person:...`) in the deployment's private `.env` (and optionally
+`LINKEDIN_API_VERSION`, defaulting to `202611`). LinkedIn cross-posting fails
+closed when credentials are missing or malformed, and receives a copy only after
+a public Mastodon post is confirmed and saved (never double-posting an already
+recorded Mastodon status). Use `--no-linkedin` to publish only on Mastodon or
+`--dry-run` to preview both without publishing.
 
 #### Thematic posts
 

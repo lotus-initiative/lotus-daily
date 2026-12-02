@@ -10,7 +10,7 @@ hooks = [{ id = "check-case-conflict" }, { id = "check-merge-conflict" }, { id =
 [[repos]]
 repo = "https://github.com/fpgmaas/deptry"
 rev = "0.25.1"
-hooks = [{ id = "deptry", language = "python", additional_dependencies = ["deptry", "cairosvg>=2.9.0", "mastodon-py>=2.2.1", "python-dotenv>=1.2.2", "requests>=2.34.2", "sparqlwrapper>=2.0.0"], exclude = '^(?!.*\.py$).*$' }]
+hooks = [{ id = "deptry", language = "python", additional_dependencies = ["deptry", "cairosvg>=2.9.0", "filelock>=4.2.9", "mastodon-py>=2.2.1", "python-dotenv>=1.2.2", "requests>=2.34.2", "sparqlwrapper>=2.0.0"], exclude = '^(?!.*\.py$).*$' }]
 
 [[repos]]
 repo = "https://github.com/python-jsonschema/check-jsonschema"
@@ -54,4 +54,4 @@ hooks = [{ id = "zizmor", entry = "zizmor --fix=all ." }]
 [[repos]]
 repo = "https://github.com/jolars/panache-pre-commit"
 rev = "v3.17.2"
-hooks = [{ id = "panache-format" }, { id = "panache-lint" }]
+hooks = [{ id = "panache-format", exclude = "^docs/modules\\.md$" }, { id = "panache-lint", exclude = "^docs/modules\\.md$" }]

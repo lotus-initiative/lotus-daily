@@ -34,6 +34,7 @@ from daily_lotus.wikidata_query import get_candidate_qids, get_molecule_details
 __all__ = [
     "CANDIDATES_CACHE_FILE",
     "BotDeps",
+    "RunConfig",
     "compose_candidate_message",
     "crosspost_to_linkedin",
     "load_candidates",
@@ -84,6 +85,19 @@ class BotDeps:
     post_occurrence_to_linkedin: Callable[..., Mapping[str, str | None]] = post_occurrence_to_linkedin
     shuffle: Callable[[list[str]], None] = _default_shuffle
     candidates_cache_file: Path = CANDIDATES_CACHE_FILE
+
+
+@dataclass(frozen=True)
+class RunConfig:
+    """Runtime configuration shared across candidate selection passes."""
+
+    dry_run: bool
+    use_cache: bool
+    max_retries: int
+    retry_delay: float
+    max_candidate_attempts: int
+    crosspost: bool
+    counter_text: str | None
 
 
 def load_candidates(
@@ -222,22 +236,13 @@ def crosspost_to_linkedin(
         logger.exception("LinkedIn cross-post or history update failed for Mastodon post %s.", toot_id)
 
 
-def publish_candidate(
-    post: OccurrencePost,
-    message: str,
-    *,
-    dry_run: bool,
-    max_retries: int,
-    retry_delay: float,
-    crosspost: bool,
-    deps: BotDeps,
-) -> None:
+def publish_candidate(post: OccurrencePost, message: str, *, config: RunConfig, deps: BotDeps) -> None:
     """Publish (or preview) a composed candidate post and record history."""
     image_alt_text = post.molecule_alt_text()
     taxon_image_alt_text = post.taxon_alt_text()
 
-    if dry_run:
-        log_dry_run_preview(message, post, image_alt_text, taxon_image_alt_text, crosspost=crosspost)
+    if config.dry_run:
+        log_dry_run_preview(message, post, image_alt_text, taxon_image_alt_text, crosspost=config.crosspost)
         return
 
     fallback_urls = _depict_fallbacks_for(post)
@@ -249,8 +254,8 @@ def publish_candidate(
         image_alt_text=image_alt_text,
         taxon_image_alt_text=taxon_image_alt_text,
         image_fallback_urls=fallback_urls,
-        max_retries=max_retries,
-        retry_delay=retry_delay,
+        max_retries=config.max_retries,
+        retry_delay=config.retry_delay,
     )
     toot_id = str(status["id"])
 
@@ -270,7 +275,7 @@ def publish_candidate(
         return
 
     logger.info("✅ Posted and logged.")
-    if crosspost:
+    if config.crosspost:
         crosspost_to_linkedin(
             post,
             toot_id=toot_id,
@@ -285,18 +290,19 @@ def publish_candidate(
 def try_candidate(
     qid: str,
     *,
-    dry_run: bool,
-    max_retries: int,
-    retry_delay: float,
-    crosspost: bool,
+    config: RunConfig,
     deps: BotDeps,
-    counter_text: str | None = None,
     theme: Theme | None = None,
 ) -> str:
     """Attempt to fetch, compose, and publish a single candidate compound."""
     logger.info("🔍 Trying compound %s...", qid)
     try:
-        details = deps.get_molecule_details(qid, theme=theme, max_retries=max_retries, retry_delay=retry_delay)
+        details = deps.get_molecule_details(
+            qid,
+            theme=theme,
+            max_retries=config.max_retries,
+            retry_delay=config.retry_delay,
+        )
     except (SparqlQueryError, ValueError, KeyError, OSError) as exc:
         logger.warning("⚠️ Failed to fetch details for %s: %s", qid, exc)
         return "failed"
@@ -309,20 +315,12 @@ def try_candidate(
         logger.info("⏩ Already posted %s + %s, skipping.", post.compound_qid, post.taxon_qid)
         return "skipped"
 
-    message = compose_candidate_message(post, counter_text=counter_text, theme=theme)
+    message = compose_candidate_message(post, counter_text=config.counter_text, theme=theme)
     if message is None:
         return "skipped"
 
     try:
-        publish_candidate(
-            post,
-            message,
-            dry_run=dry_run,
-            max_retries=max_retries,
-            retry_delay=retry_delay,
-            crosspost=crosspost,
-            deps=deps,
-        )
+        publish_candidate(post, message, config=config, deps=deps)
     except StatusUnconfirmedError:
         raise
     except _MASTODON_PUBLISH_ERRORS as exc:
@@ -354,24 +352,13 @@ def resolve_active_theme(theme: str | Theme | None, *, auto_theme: bool) -> Them
     return None
 
 
-def run_pass(
-    *,
-    dry_run: bool,
-    use_cache: bool,
-    max_retries: int,
-    retry_delay: float,
-    max_candidate_attempts: int,
-    crosspost: bool,
-    counter_text: str | None,
-    theme: Theme | None,
-    deps: BotDeps,
-) -> bool | None:
+def run_pass(*, config: RunConfig, theme: Theme | None, deps: BotDeps) -> bool | None:
     """Execute one candidate selection and posting pass for ``theme`` (or unthemed)."""
     try:
         qids = load_candidates(
-            use_cache=use_cache,
-            max_retries=max_retries,
-            retry_delay=retry_delay,
+            use_cache=config.use_cache,
+            max_retries=config.max_retries,
+            retry_delay=config.retry_delay,
             theme=theme,
             cache_path=deps.candidates_cache_file,
             get_candidates_fn=deps.get_candidate_qids,
@@ -385,16 +372,7 @@ def run_pass(
     failed_attempts = 0
     for qid in qids:
         try:
-            outcome = try_candidate(
-                qid,
-                dry_run=dry_run,
-                max_retries=max_retries,
-                retry_delay=retry_delay,
-                crosspost=crosspost,
-                deps=deps,
-                counter_text=counter_text,
-                theme=theme,
-            )
+            outcome = try_candidate(qid, config=config, deps=deps, theme=theme)
         except StatusUnconfirmedError:
             logger.exception("Mastodon may have published %s. Check the account before rerunning.", qid)
             return None
@@ -402,10 +380,10 @@ def run_pass(
             return True
         if outcome == "failed":
             failed_attempts += 1
-            if failed_attempts >= max_candidate_attempts:
+            if failed_attempts >= config.max_candidate_attempts:
                 break
-            if retry_delay > 0:
-                time.sleep(min(retry_delay, 5.0))
+            if config.retry_delay > 0:
+                time.sleep(min(config.retry_delay, 5.0))
 
     logger.error("❌ No new unique compound-taxon pair could be posted (failed attempts: %d).", failed_attempts)
     return False
@@ -433,20 +411,17 @@ def run(
         logger.exception("❌ Invalid theme requested.")
         return False
 
-    counter_text = resolve_counter_text(include_counter=include_counter)
-    crosspost = not no_linkedin and is_linkedin_configured()
-
-    ok = run_pass(
+    config = RunConfig(
         dry_run=dry_run,
         use_cache=use_cache,
         max_retries=max_retries,
         retry_delay=retry_delay,
         max_candidate_attempts=max_candidate_attempts,
-        crosspost=crosspost,
-        counter_text=counter_text,
-        theme=active_theme,
-        deps=active_deps,
+        crosspost=not no_linkedin and is_linkedin_configured(),
+        counter_text=resolve_counter_text(include_counter=include_counter),
     )
+
+    ok = run_pass(config=config, theme=active_theme, deps=active_deps)
     if ok is None:
         return False
     if ok or active_theme is None or strict_theme:
@@ -456,15 +431,5 @@ def run(
         "⚠️ Thematic run for '%s' yielded no postable candidate; falling back to unthemed occurrence.",
         active_theme.slug,
     )
-    fallback = run_pass(
-        dry_run=dry_run,
-        use_cache=use_cache,
-        max_retries=max_retries,
-        retry_delay=retry_delay,
-        max_candidate_attempts=max_candidate_attempts,
-        crosspost=crosspost,
-        counter_text=counter_text,
-        theme=None,
-        deps=active_deps,
-    )
+    fallback = run_pass(config=config, theme=None, deps=active_deps)
     return fallback is True

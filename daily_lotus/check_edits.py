@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
 from typing import cast
@@ -188,7 +188,7 @@ def get_smiles_change(
 def _parse_since_timestamp(entry: PostRecord) -> datetime:
     since_str = cast(str, entry.get("last_reply_timestamp", entry["timestamp"]))
     parsed = datetime.fromisoformat(since_str)
-    return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
+    return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
 
 
 def _post_edit_reply(
@@ -227,7 +227,7 @@ def _post_edit_reply(
             in_reply_to_id=entry["toot_id"],
             idempotency_key=idempotency_key,
         )
-    entry["last_reply_timestamp"] = datetime.now(tz=timezone.utc).isoformat()
+    entry["last_reply_timestamp"] = datetime.now(tz=UTC).isoformat()
 
 
 def process_entry(entry: PostRecord, dry_run: bool) -> bool:
@@ -302,7 +302,7 @@ def process_entry(entry: PostRecord, dry_run: bool) -> bool:
 
 def check_edits(dry_run: bool = False) -> None:
     """Check all entries in ``LOG_FILE`` for Wikidata edits and post signed updates."""
-    logger.info("🕒 It is: %s", datetime.now(tz=timezone.utc).isoformat())
+    logger.info("🕒 It is: %s", datetime.now(tz=UTC).isoformat())
     logger.info("🔍 Checking for edits to previously posted occurrences...")
     original = load_extended_log(LOG_FILE)
     edited = original.copy()

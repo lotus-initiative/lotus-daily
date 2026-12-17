@@ -235,9 +235,15 @@ def format_counter_line(stats: OccurrenceStats, *, for_next_post: bool = False) 
     Returns
     -------
     str
-        Compact counter line.
+        Compact counter line. When ``stats.source`` is ``"fallback"`` the total
+        and remaining-time estimate are omitted, since the fallback total is a
+        static constant rather than a live count.
     """
     index = stats.posted_count + 1 if for_next_post else stats.posted_count
+    if stats.source == "fallback":
+        # The fallback total is a hand-entered constant, not a live count: never
+        # publish it as if it were the current LOTUS total.
+        return f"⏳ Occurrence #{index:,}"
     remaining = max(0, stats.total_occurrences - index) if for_next_post else stats.remaining_occurrences
     years = remaining / DAYS_PER_YEAR
     return f"⏳ Occurrence #{index:,} / {stats.total_occurrences:,} (~{years:,.0f} yrs left)"
@@ -258,7 +264,12 @@ def format_counter_summary(stats: OccurrenceStats) -> str:
     """
     lines = [
         "📊 LOTUS Occurrence Counter",
-        f"• Total occurrences in LOTUS (Wikidata): {stats.total_occurrences:,}",
+        (
+            f"• Total occurrences in LOTUS (Wikidata): ~{stats.total_occurrences:,} "
+            "(static fallback estimate, live count unavailable)"
+            if stats.source == "fallback"
+            else f"• Total occurrences in LOTUS (Wikidata): {stats.total_occurrences:,}"
+        ),
         f"• Occurrences posted so far: {stats.posted_count:,}",
         f"• Remaining occurrences / days (at 1/day): {stats.remaining_occurrences:,} ({stats.remaining_days:,} days)",
         f"• Estimated time remaining: ~{stats.remaining_years:,.1f} years",

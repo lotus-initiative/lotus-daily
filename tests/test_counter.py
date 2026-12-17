@@ -114,3 +114,32 @@ def test_compose_message_includes_and_drops_counter_first() -> None:
     assert counter_line not in tight_msg
     assert "#LOTUS #Wikidata #LinkedOpenData" in tight_msg
     assert len(tight_msg) <= 500
+
+
+def test_format_counter_line_never_publishes_fallback_total() -> None:
+    stats = counter.build_occurrence_stats(counter.FALLBACK_TOTAL_OCCURRENCES, 99, source="fallback")
+    line = counter.format_counter_line(stats, for_next_post=True)
+    assert line == "⏳ Occurrence #100"
+    assert f"{counter.FALLBACK_TOTAL_OCCURRENCES:,}" not in line
+    assert "yrs left" not in line
+
+    summary = counter.format_counter_summary(stats)
+    assert "static fallback estimate" in summary
+
+
+def test_resolve_counter_text_omits_total_when_sparql_fails(monkeypatch, tmp_path: Path) -> None:
+    from daily_lotus import bot
+
+    def _boom() -> int:
+        raise SparqlQueryError()
+
+    monkeypatch.setattr(counter, "fetch_total_occurrences", _boom)
+    monkeypatch.setattr(counter, "count_posted_occurrences", lambda: 4)
+    monkeypatch.setattr(
+        bot,
+        "get_occurrence_stats",
+        lambda: counter.get_occurrence_stats(cache_path=tmp_path / "missing.json"),
+    )
+    text = bot.resolve_counter_text(include_counter=True)
+    assert text == "⏳ Occurrence #5"
+    assert f"{counter.FALLBACK_TOTAL_OCCURRENCES:,}" not in text

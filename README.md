@@ -144,7 +144,7 @@ uv run python run_bot.py --dry-run
 Optionally send a one-line test toot to verify credentials:
 
 ```bash
-uv run python test_toot.py
+uv run python scripts/send_test_toot.py --yes
 ```
 
 Publish a real daily post:

@@ -308,6 +308,7 @@ def test_format_unified_summary_clamps_huge_labels_and_ignores_malformed_smiles(
     )
     assert len(huge) <= 500
     assert "#DailyNPedit" in huge
+    assert "Edited by: Curator0" in huge
 
     entry: PostRecord = {
         "compound_qid": "Q1",
@@ -327,6 +328,62 @@ def test_format_unified_summary_clamps_huge_labels_and_ignores_malformed_smiles(
         "smiles_last_checked": "CC",
     }
     monkeypatch.setattr(check_edits, "fetch_current_smiles", lambda qid: "INVALID SMILES (((")
-    change, editor, initialized = check_edits.get_smiles_change(entry, datetime(2025, 5, 1, tzinfo=UTC))
-    assert (change, editor, initialized) == (None, None, False)
+    change, editor = check_edits.get_smiles_change(entry, datetime(2025, 5, 1, tzinfo=UTC))
+    assert (change, editor) == (None, None)
     assert entry["smiles_last_checked"] == "CC"
+
+
+def test_editor_link_targets_the_full_username() -> None:
+    summary = check_edits.format_unified_summary(
+        changes=[("compound", "Old", "New")],
+        editors=["Jane Q. Curator"],
+        deleted=False,
+        compound_label="Old",
+        taxon_label="Taxon",
+        compound_qid="Q1",
+    )
+    assert "[Jane Q. Curator](https://www.wikidata.org/wiki/User:Jane_Q._Curator)" in summary
+
+
+def _patch_wikidata_state(monkeypatch, *, exists: bool, compound_label: str) -> list[str]:
+    monkeypatch.setattr(check_edits, "occurrence_still_exists", lambda c, t: exists)
+    monkeypatch.setattr(
+        check_edits,
+        "fetch_current_labels",
+        lambda c, t, r: {"compound_label": compound_label, "taxon_label": "Taxon", "reference_label": "Paper"},
+    )
+    monkeypatch.setattr(check_edits, "fetch_current_smiles", lambda c: "CCO")
+    posts: list[str] = []
+    monkeypatch.setattr(check_edits, "post_to_mastodon", lambda msg, **kwargs: posts.append(msg))
+    return posts
+
+
+def test_reply_only_reports_changes_with_an_identified_editor(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.chdir(tmp_path)
+    log.record_post_extended("Q1", "Q2", "Q3", "Old name", "Taxon", "Paper", "111", smiles="CC")
+    posts = _patch_wikidata_state(monkeypatch, exists=False, compound_label="New name")
+    monkeypatch.setattr(check_edits, "find_p703_removal_editor", lambda *args: None)
+    monkeypatch.setattr(check_edits, "get_smiles_change_editor", lambda *args: None)
+    monkeypatch.setattr(check_edits, "get_label_change_editor", lambda *args: "Curator")
+
+    check_edits.check_edits()
+
+    assert len(posts) == 1
+    assert "New name" in posts[0]
+    assert "SMILES" not in posts[0]
+    saved = log.load_extended_log()[0]
+    assert saved["smiles_last_checked"] == "CC"
+    assert saved["p703_exists_last_checked"] is True
+
+
+def test_restored_occurrence_is_monitored_for_removal_again(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.chdir(tmp_path)
+    log.record_post_extended("Q1", "Q2", "Q3", "Name", "Taxon", "Paper", "111", smiles="CCO")
+    monkeypatch.setattr(check_edits, "find_p703_removal_editor", lambda *args: "Curator")
+
+    posts: list[str] = []
+    for exists in (False, True, False):
+        posts = _patch_wikidata_state(monkeypatch, exists=exists, compound_label="Name")
+        check_edits.check_edits()
+    assert len(posts) == 1
+    assert "no longer listed" in posts[0]

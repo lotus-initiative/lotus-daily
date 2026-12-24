@@ -82,7 +82,7 @@ def was_occurrence_deleted(entry: PostRecord, since: datetime) -> str | None:
             editor = find_p703_removal_editor(entry["compound_qid"], entry["taxon_qid"], since)
             if editor:
                 logger.info("👤 P703 deleted by: %s", editor)
-            entry["p703_exists_last_checked"] = False
+                entry["p703_exists_last_checked"] = False
             return editor
     elif entry.get("p703_exists_last_checked", False) is False:
         logger.info("✔️ P703 added back to the occurrence.")
@@ -135,18 +135,16 @@ def get_label_changes(entry: PostRecord, since: datetime) -> tuple[list[tuple[st
             continue
 
         editor = editor_fn(qid, last_checked_label, since)
-        if not new_label and last_checked_label and not editor:
-            logger.info("⏭️ Ignoring transient empty %s label for %s.", field, qid)
-            continue
-
-        if not last_checked_label and new_label and not editor:
-            logger.info("🩺 Healing empty %s label baseline for %s without posting.", field, qid)
-            _set_last_checked_label(entry, field, new_label)
+        if editor is None:
+            if last_checked_label:
+                logger.info("⏭️ Ignoring unattributed %s label change for %s.", field, qid)
+            else:
+                logger.info("🩺 Healing empty %s label baseline for %s without posting.", field, qid)
+                _set_last_checked_label(entry, field, new_label)
             continue
 
         changes.append((field, last_checked_label, new_label))
-        if editor:
-            editors.append(editor)
+        editors.append(editor)
         _set_last_checked_label(entry, field, new_label)
 
     return changes, editors
@@ -155,7 +153,7 @@ def get_label_changes(entry: PostRecord, since: datetime) -> tuple[list[tuple[st
 def get_smiles_change(
     entry: PostRecord,
     since: datetime,
-) -> tuple[tuple[str, str, str] | None, str | None, bool]:
+) -> tuple[tuple[str, str, str] | None, str | None]:
     """Check whether the compound's valid SMILES changed since the last check."""
     raw_new_smiles = fetch_current_smiles(entry["compound_qid"])
     if raw_new_smiles and not is_valid_smiles(raw_new_smiles):
@@ -174,15 +172,17 @@ def get_smiles_change(
         else:
             if new_smiles:
                 entry["smiles_last_checked"] = new_smiles
-                return None, None, True
-            return None, None, False
+            return None, None
 
     if new_smiles and new_smiles != last_checked_smiles:
         editor = get_smiles_change_editor(entry["compound_qid"], last_checked_smiles, since)
+        if editor is None:
+            logger.info("⏭️ Ignoring unattributed SMILES change for %s.", entry["compound_qid"])
+            return None, None
         entry["smiles_last_checked"] = new_smiles
-        return ("smiles", last_checked_smiles, new_smiles), editor, False
+        return ("smiles", last_checked_smiles, new_smiles), editor
 
-    return None, None, False
+    return None, None
 
 
 def _parse_since_timestamp(entry: PostRecord) -> datetime:
@@ -239,6 +239,7 @@ def process_entry(entry: PostRecord, dry_run: bool) -> bool:
         return False
 
     initialize_last_checked_labels(entry)
+    baseline = entry.copy()
     since = _parse_since_timestamp(entry)
 
     editors: list[str] = []
@@ -249,21 +250,11 @@ def process_entry(entry: PostRecord, dry_run: bool) -> bool:
     if deleted_by is not None:
         editors.append(deleted_by)
 
-    label_snapshot = (
-        entry.get("compound_label_last_checked"),
-        entry.get("taxon_label_last_checked"),
-        entry.get("reference_label_last_checked"),
-    )
     label_changes, label_editors = get_label_changes(entry, since)
     changes.extend(label_changes)
     editors.extend(label_editors)
-    labels_healed = label_snapshot != (
-        entry.get("compound_label_last_checked"),
-        entry.get("taxon_label_last_checked"),
-        entry.get("reference_label_last_checked"),
-    )
 
-    smiles_change, smiles_editor, smiles_baseline_initialized = get_smiles_change(entry, since)
+    smiles_change, smiles_editor = get_smiles_change(entry, since)
     new_smiles = smiles_change[2] if smiles_change else None
     if smiles_change:
         changes.append(smiles_change)
@@ -271,16 +262,15 @@ def process_entry(entry: PostRecord, dry_run: bool) -> bool:
         editors.append(smiles_editor)
 
     if not deleted and not changes:
-        if smiles_baseline_initialized or labels_healed:
-            logger.info("📌 Initialized or healed baseline without posting.")
+        if entry != baseline:
+            logger.info("📌 Updated baseline without posting.")
             return True
         logger.info("✅ No changes found.")
         return False
 
     if changes:
         logger.info("✏️ Detected edits: %s", changes)
-    if editors:
-        logger.info("👤 Edited by: %s", ", ".join(editors))
+    logger.info("👤 Edited by: %s", ", ".join(editors))
 
     reply = format_unified_summary(
         changes,
@@ -291,10 +281,6 @@ def process_entry(entry: PostRecord, dry_run: bool) -> bool:
         compound_qid=entry["compound_qid"],
     )
     logger.info("📣 Replying with:\n%s", reply)
-
-    if not editors:
-        logger.warning("⚠️ No editors found, not posting to Mastodon.")
-        return False
 
     _post_edit_reply(entry, reply, new_smiles, dry_run=dry_run)
     return True

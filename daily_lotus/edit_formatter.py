@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from urllib.parse import quote
+
 __all__ = [
     "MAX_TOOT_LENGTH",
     "format_unified_summary",
@@ -27,7 +29,6 @@ def _format_change_line(field: str, old: str, new: str, *, compact_smiles: bool 
 
 def _build_body_lines(
     changes: list[tuple[str, str, str]],
-    editors: list[str],
     deleted: bool,
     compound_label: str,
     taxon_label: str,
@@ -44,25 +45,24 @@ def _build_body_lines(
     for field, old, new in changes:
         lines.append(_format_change_line(field, old, new, compact_smiles=compact_smiles))
 
-    if editors:
-        mentions = ", ".join(
-            f"[{editor}](https://www.wikidata.org/wiki/User:{editor})" for editor in sorted(set(editors))
-        )
-        lines.append(f"\n🧑‍🔧 Edited by: {mentions}")
-
     return lines
 
 
-def _build_footer(compound_qid: str) -> str:
-    return f"\n✏️ [Improve it on Wikidata](https://www.wikidata.org/wiki/{compound_qid}#P703)\n\n#DailyNPedit"
+def _editor_mention(editor: str, *, link: bool) -> str:
+    if not link:
+        return editor
+    return f"[{editor}](https://www.wikidata.org/wiki/User:{quote(editor.replace(' ', '_'))})"
 
 
-def _clamp_summary(body_lines: list[str], footer: str) -> str:
-    body_text = "\n".join(body_lines)
-    full = f"{body_text}\n{footer}"
-    if len(full) <= MAX_TOOT_LENGTH:
-        return full
+def _build_footer(compound_qid: str, editors: list[str], *, link_editors: bool) -> str:
+    mentions = ", ".join(_editor_mention(editor, link=link_editors) for editor in sorted(set(editors)))
+    return (
+        f"\n🧑‍🔧 Edited by: {mentions}\n"
+        f"\n✏️ [Improve it on Wikidata](https://www.wikidata.org/wiki/{compound_qid}#P703)\n\n#DailyNPedit"
+    )
 
+
+def _clamp_summary(body_text: str, footer: str) -> str:
     if len(footer) >= MAX_TOOT_LENGTH:
         return footer[: MAX_TOOT_LENGTH - 1].rstrip() + "…"
 
@@ -82,28 +82,19 @@ def format_unified_summary(
     compound_qid: str,
 ) -> str:
     """Format a Mastodon reply summarizing detected Wikidata edits within 500 characters."""
-    footer = _build_footer(compound_qid)
-    body_lines = _build_body_lines(
-        changes,
-        editors,
-        deleted,
-        compound_label,
-        taxon_label,
-        compact_smiles=False,
-    )
-    body_text = "\n".join(body_lines)
-    summary = f"{body_text}\n{footer}"
-    if len(summary) <= MAX_TOOT_LENGTH:
-        return summary
-
-    if any(field == "smiles" for field, _, _ in changes):
+    body_text = footer = ""
+    for compact_smiles, link_editors in ((False, True), (True, True), (True, False)):
         body_lines = _build_body_lines(
             changes,
-            editors,
             deleted,
             compound_label,
             taxon_label,
-            compact_smiles=True,
+            compact_smiles=compact_smiles,
         )
+        body_text = "\n".join(body_lines)
+        footer = _build_footer(compound_qid, editors, link_editors=link_editors)
+        summary = f"{body_text}\n{footer}"
+        if len(summary) <= MAX_TOOT_LENGTH:
+            return summary
 
-    return _clamp_summary(body_lines, footer)
+    return _clamp_summary(body_text, footer)

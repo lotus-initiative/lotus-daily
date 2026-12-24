@@ -49,6 +49,7 @@ def test_build_theme_queries_and_details_clauses() -> None:
     big_fat_q = themes.build_theme_candidate_query(themes.get_theme("big-fat-np"))
     assert "wdt:P2067" in big_fat_q
     assert "800" in big_fat_q
+    assert "LIMIT" not in big_fat_q
 
     freshest_qlever = themes.build_theme_candidate_query(
         themes.get_theme("freshest"),

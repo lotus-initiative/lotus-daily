@@ -246,6 +246,8 @@ def build_theme_candidate_query(
         clauses.append(f"?compound wdt:P2067 ?mass . FILTER(?mass >= {theme.min_mass:g})")
 
     extra = "\n      ".join(clauses)
+    # WDQS times out on complete theme queries; its truncated result is a fixed subset, not a random sample.
+    limit = f"LIMIT {theme.candidate_limit}" if use_scholarly_service else ""
     return f"""
     {SPARQL_PREFIXES}
     SELECT DISTINCT ?compound WHERE {{
@@ -254,7 +256,7 @@ def build_theme_candidate_query(
       ?taxon wdt:P18 ?image .
       {extra}
     }}
-    LIMIT {theme.candidate_limit}
+    {limit}
     """
 
 

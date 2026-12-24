@@ -59,6 +59,8 @@ PREFIX prov: <http://www.w3.org/ns/prov#>
 PREFIX pr: <http://www.wikidata.org/prop/reference/>
 PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
 PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+PREFIX owl: <http://www.w3.org/2002/07/owl#>
+PREFIX wikibase: <http://wikiba.se/ontology#>
 """.strip()
 
 _TRANSIENT_SPARQL_ERRORS = (
@@ -242,14 +244,15 @@ def build_molecule_details_query(
 
     return f"""
     {SPARQL_PREFIXES}
-    SELECT ?compoundLabel ?compound ?taxon ?taxonLabel ?reference ?referenceLabel ?smiles ?taxon_image ?kingdom ?kingdomLabel WHERE {{
+    SELECT DISTINCT ?compoundLabel ?compound ?taxon ?taxonLabel ?reference ?referenceLabel ?smiles ?taxon_image ?kingdom ?kingdomLabel WHERE {{
       VALUES ?compound {{wd:{safe_qid}}}
       OPTIONAL {{ ?compound wdt:P233 ?smiles_c . }}
       OPTIONAL {{ ?compound wdt:P2017 ?smiles_i . }}
       BIND(COALESCE(?smiles_i, ?smiles_c) AS ?smiles)
       FILTER(BOUND(?smiles))
       ?compound p:P703 ?statement .
-      ?statement ps:P703 ?taxon ;
+      ?statement a wikibase:BestRank ;
+                 ps:P703 ?taxon ;
                  prov:wasDerivedFrom ?refnode .
       ?refnode pr:P248 ?reference .
       ?taxon wdt:P18 ?taxon_image .
@@ -268,7 +271,6 @@ def build_molecule_details_query(
       {ref_block}
       {theme_clause}
     }}
-    LIMIT 10
     """
 
 
@@ -287,10 +289,21 @@ def build_current_smiles_query(compound_qid: str) -> str:
 
 
 def build_occurrence_exists_query(compound_qid: str, taxon_qid: str) -> str:
-    """Build the SPARQL ASK query checking whether a ``P703`` link still exists."""
+    """Build the SPARQL ASK query checking whether a ``P703`` statement still exists.
+
+    Statements of any rank count, and redirects left by merged items are followed,
+    because neither a rank change nor a merge removes the statement.
+    """
     safe_compound = validate_qid(compound_qid)
     safe_taxon = validate_qid(taxon_qid)
-    return f"{SPARQL_PREFIXES}\nASK {{ wd:{safe_compound} wdt:P703 wd:{safe_taxon} . }}"
+    return f"""
+    {SPARQL_PREFIXES}
+    ASK {{
+      wd:{safe_compound} owl:sameAs* ?compound .
+      wd:{safe_taxon} owl:sameAs* ?taxon .
+      ?compound p:P703/ps:P703 ?taxon .
+    }}
+    """
 
 
 def build_current_labels_query(compound_qid: str, taxon_qid: str, reference_qid: str) -> str:

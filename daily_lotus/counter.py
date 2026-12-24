@@ -95,8 +95,10 @@ def fetch_total_occurrences(
     query = f"""
     {SPARQL_PREFIXES}
     SELECT (COUNT(*) AS ?count) WHERE {{
-      ?compound wdt:P233 [] ;
-                wdt:P703 ?taxon .
+      SELECT DISTINCT ?compound ?taxon WHERE {{
+        ?compound wdt:P233 [] ;
+                  wdt:P703 ?taxon .
+      }}
     }}
     """
     raw = execute_sparql(

@@ -2,7 +2,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from daily_lotus import themes, wikidata_query
+import pytest
+from rdflib import Graph
+
+from daily_lotus import counter, sparql, themes, wikidata_query
 
 _SAMPLE_PAYLOAD: dict[str, Any] = {
     "results": {
@@ -99,3 +102,84 @@ def test_uses_wdqs_v2_endpoints_in_queries(monkeypatch: Any) -> None:
         assert "https://query-scholarly-next.wikidata.org/sparql" in query
         assert "https://query-scholarly.wikidata.org/sparql" not in query
         assert "https://query.wikidata.org/sparql" not in query
+
+
+_WIKIDATA_TURTLE = f"""
+{sparql.SPARQL_PREFIXES}
+PREFIX owl: <http://www.w3.org/2002/07/owl#>
+PREFIX wikibase: <http://wikiba.se/ontology#>
+
+wd:Q756 rdfs:label "plant"@en .
+wd:Q900 rdfs:label "Paper"@en .
+"""
+
+
+def _taxon(qid: str) -> str:
+    return f"""
+    wd:{qid} rdfs:label "Taxon {qid}"@en ; wdt:P171 wd:Q756 ; wdt:P18 <http://example.org/{qid}.jpg> .
+    """
+
+
+def _occurrence(compound: str, taxon: str, rank: str = "Normal") -> str:
+    statement = f"<http://example.org/{compound}-{taxon}>"
+    truthy = "" if rank == "Deprecated" else f"wd:{compound} wdt:P703 wd:{taxon} . {statement} a wikibase:BestRank ."
+    return f"""
+    wd:{compound} p:P703 {statement} .
+    {statement} ps:P703 wd:{taxon} ; wikibase:rank wikibase:{rank}Rank ;
+        prov:wasDerivedFrom [ pr:P248 wd:Q900 ] .
+    {truthy}
+    """
+
+
+def _install_graph(monkeypatch: Any, turtle: str) -> None:
+    graph = Graph().parse(data=_WIKIDATA_TURTLE + turtle, format="turtle")
+
+    def query_graph(endpoint_queries: Any, **kwargs: Any) -> dict[str, Any]:
+        result = graph.query(endpoint_queries[0][1])
+        if result.type == "ASK":
+            return {"boolean": result.askAnswer}
+        rows = [{str(key): {"value": str(value)} for key, value in row.items()} for row in result.bindings]
+        return {"results": {"bindings": rows}}
+
+    monkeypatch.setattr(wikidata_query, "execute_sparql", query_graph)
+    monkeypatch.setattr(counter, "execute_sparql", query_graph)
+
+
+def test_details_exclude_deprecated_occurrences(monkeypatch: Any) -> None:
+    compound = 'wd:Q1 rdfs:label "Compound"@en ; wdt:P233 "CCO" .'
+    _install_graph(monkeypatch, compound + _taxon("Q2") + _occurrence("Q1", "Q2", rank="Deprecated"))
+    assert wikidata_query.get_molecule_details("Q1") is None
+
+
+def test_details_can_select_every_taxon_of_a_widespread_compound(monkeypatch: Any) -> None:
+    taxa = [f"Q{number}" for number in range(100, 130)]
+    turtle = 'wd:Q1 rdfs:label "Compound"@en ; wdt:P233 "CCO" .'
+    turtle += "".join(_taxon(taxon) + _occurrence("Q1", taxon) for taxon in taxa)
+    _install_graph(monkeypatch, turtle)
+
+    offered: list[dict[str, str]] = []
+    monkeypatch.setattr(wikidata_query.secrets, "choice", lambda rows: offered.extend(rows) or rows[0])
+    wikidata_query.get_molecule_details("Q1")
+    assert {row["taxon_qid"] for row in offered} == set(taxa)
+
+
+def test_total_counts_each_compound_taxon_pair_once(monkeypatch: Any) -> None:
+    glucose = 'wd:Q1 wdt:P233 "C(C1C(C(C(C(O1)O)O)O)O)O", "OCC1OC(O)C(O)C(O)C1O" .'
+    _install_graph(monkeypatch, glucose + _occurrence("Q1", "Q2") + _occurrence("Q1", "Q3"))
+    assert counter.fetch_total_occurrences() == 2
+
+
+@pytest.mark.parametrize(
+    ("turtle", "exists"),
+    [
+        (_occurrence("Q1", "Q2"), True),
+        (_occurrence("Q1", "Q2", rank="Deprecated"), True),
+        ("wd:Q1 owl:sameAs wd:Q10 ." + _occurrence("Q10", "Q2"), True),
+        ("wd:Q2 owl:sameAs wd:Q20 ." + _occurrence("Q1", "Q20"), True),
+        (_occurrence("Q1", "Q3"), False),
+    ],
+    ids=["listed", "deprecated", "compound-merged", "taxon-merged", "removed"],
+)
+def test_occurrence_exists_until_its_statement_is_removed(monkeypatch: Any, turtle: str, exists: bool) -> None:
+    _install_graph(monkeypatch, turtle)
+    assert wikidata_query.occurrence_still_exists("Q1", "Q2") is exists

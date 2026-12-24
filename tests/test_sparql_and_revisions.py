@@ -193,3 +193,38 @@ def test_revision_comparison_caches_consecutive_entity_fetches() -> None:
     )
     assert removal_editor == "Alice"
     assert fetched_revids == [1, 2, 3]
+
+
+def test_edit_is_attributed_to_the_latest_departure_from_the_old_state() -> None:
+    present = {
+        "labels": {"en": {"value": "Old"}},
+        "claims": {"P703": [{"mainsnak": {"datavalue": {"value": {"id": "Q2"}}}}]},
+    }
+    entities: dict[int, dict[str, Any]] = {
+        1: present,
+        2: {"labels": {"en": {"value": "Vandalised"}}, "claims": {}},
+        3: present,
+        4: {"labels": {"en": {"value": "New"}}, "claims": {}},
+    }
+    revs = [
+        {"revid": 1},
+        {"revid": 2, "user": "Vandal"},
+        {"revid": 3, "user": "Patroller"},
+        {"revid": 4, "user": "Curator"},
+    ]
+    since = datetime(2025, 1, 1, tzinfo=UTC)
+    fetchers = {"revisions_fetcher": lambda qid, since: revs, "entity_fetcher": lambda qid, revid: entities[revid]}
+
+    assert wikidata_revisions.get_label_change_editor("Q1", "Old", since, **fetchers) == "Curator"
+    assert wikidata_revisions.find_p703_removal_editor("Q1", "Q2", since, **fetchers) == "Curator"
+
+
+def test_get_revisions_follows_continuation() -> None:
+    def request_json(url: str, *, params: dict[str, str], **kwargs: Any) -> dict[str, Any]:
+        if "rvcontinue" not in params:
+            first = [{"revid": 2, "parentid": 1, "user": "A"}]
+            return {"continue": {"rvcontinue": "next"}, "query": {"pages": [{"revisions": first}]}}
+        return {"query": {"pages": [{"revisions": [{"revid": 3, "parentid": 2, "user": "B"}]}]}}
+
+    revs = wikidata_revisions.get_revisions("Q1", datetime(2025, 1, 1, tzinfo=UTC), request_json=request_json)
+    assert [rev["revid"] for rev in revs] == [1, 2, 3]

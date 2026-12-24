@@ -52,14 +52,19 @@ def get_revisions(
         "formatversion": "2",
         "format": "json",
     }
-    data = request_json(url, params=params, timeout=10)
-    pages = data.get("query", {}).get("pages", [])
-    if not isinstance(pages, list) or not pages or not isinstance(pages[0], dict):
-        return []
-    raw_revs = pages[0].get("revisions", [])
-    if not isinstance(raw_revs, list):
-        return []
-    revs = cast(list[dict[str, Any]], raw_revs)
+    revs: list[dict[str, Any]] = []
+    while True:
+        data = request_json(url, params=params, timeout=10)
+        pages = data.get("query", {}).get("pages", [])
+        if not isinstance(pages, list) or not pages or not isinstance(pages[0], dict):
+            break
+        raw_revs = pages[0].get("revisions", [])
+        if not isinstance(raw_revs, list):
+            break
+        revs.extend(raw_revs)
+        if "continue" not in data:
+            break
+        params["rvcontinue"] = data["continue"]["rvcontinue"]
     if revs:
         parentid = revs[0].get("parentid")
         if isinstance(parentid, int) and parentid > 0:
@@ -178,18 +183,18 @@ def compare_revisions_for_change(
     *,
     entity_fetcher: EntityFetcher = get_entity_data,
 ) -> str | None:
-    """Scan adjacent revisions (caching each intermediate entity fetch) for a value change."""
+    """Return the editor of the latest revision that changed the value away from ``old_val``."""
     if len(revisions) < 2:
         return None
 
+    editor: str | None = None
     prev_val = extractor(entity_fetcher(qid, revisions[0]["revid"]))
     for rev in revisions[1:]:
         new_val = extractor(entity_fetcher(qid, rev["revid"]))
         if prev_val == old_val and new_val and new_val != prev_val:
-            user = rev.get("user")
-            return str(user) if isinstance(user, str) else None
+            editor = rev.get("user")
         prev_val = new_val
-    return None
+    return editor
 
 
 def find_p703_removal_editor(
@@ -200,21 +205,21 @@ def find_p703_removal_editor(
     revisions_fetcher: RevisionsFetcher = get_revisions,
     entity_fetcher: EntityFetcher = get_entity_data,
 ) -> str | None:
-    """Find the editor who removed ``P703`` link ``taxon_qid`` from ``qid`` since ``since``."""
+    """Find the editor who last removed ``P703`` link ``taxon_qid`` from ``qid`` since ``since``."""
     validate_qid(qid)
     validate_qid(taxon_qid)
     revisions = revisions_fetcher(qid, since)
     if len(revisions) < 2:
         return None
 
+    editor: str | None = None
     prev_ids = extract_claim_ids(entity_fetcher(qid, revisions[0]["revid"]), "P703")
     for rev in revisions[1:]:
         new_ids = extract_claim_ids(entity_fetcher(qid, rev["revid"]), "P703")
         if taxon_qid in prev_ids and taxon_qid not in new_ids:
-            user = rev.get("user")
-            return str(user) if isinstance(user, str) else None
+            editor = rev.get("user")
         prev_ids = new_ids
-    return None
+    return editor
 
 
 def get_label_change_editor(

@@ -257,7 +257,9 @@ def test_extract_label_returns_none_for_malformed_payloads(data: dict[str, Any])
     [([{"smiles": {"value": "CCO"}}], "CCO"), ([{"smiles": {"value": "not a smiles"}}], ""), ([{}], ""), ([], "")],
 )
 def test_fetch_current_smiles_returns_empty_string_without_valid_smiles(
-    monkeypatch, bindings: list[dict[str, Any]], expected: str
+    monkeypatch,
+    bindings: list[dict[str, Any]],
+    expected: str,
 ) -> None:
     payload = {"results": {"bindings": bindings}}
     monkeypatch.setattr(wikidata_query, "SPARQLWrapper", _make_wrapper_cls(lambda endpoint: payload))

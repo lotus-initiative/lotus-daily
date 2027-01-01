@@ -41,6 +41,7 @@ def write_json_atomic(path: Path | str, data: Any) -> None:
 
 
 def load_log() -> list[tuple[str, str]]:
+    """Load ``(compound_qid, taxon_qid)`` pairs from the legacy log, or an empty list if it is missing."""
     if not os.path.exists(LOG_FILE):
         return []
 
@@ -50,6 +51,7 @@ def load_log() -> list[tuple[str, str]]:
 
 
 def load_extended_log(path: Path | str | None = None) -> list["PostRecord"]:
+    """Load post records from ``path`` (default ``EXTENDED_LOG_FILE``), or an empty list if it is missing."""
     target = Path(path) if path is not None else Path(EXTENDED_LOG_FILE)
     if not target.exists():
         return []
@@ -90,6 +92,7 @@ def merge_extended_log(original: list["PostRecord"], edited: list["PostRecord"],
 
 
 def was_posted(compound_qid: str, taxon_qid: str) -> bool:
+    """Return ``True`` if the compound-taxon pair is in the legacy or the extended log."""
     if (compound_qid, taxon_qid) in load_log():
         return True
     return any(
@@ -99,12 +102,15 @@ def was_posted(compound_qid: str, taxon_qid: str) -> bool:
 
 
 def record_post(compound_qid: str, taxon_qid: str) -> None:
+    """Append a compound-taxon pair to the legacy log."""
     posted = load_log()
     posted.append((compound_qid, taxon_qid))
     write_json_atomic(LOG_FILE, posted)
 
 
 class PostRecord(TypedDict):
+    """One posted occurrence, with the values last seen on Wikidata by the edit check."""
+
     compound_qid: str
     taxon_qid: str
     reference_qid: str
@@ -133,6 +139,7 @@ def record_post_extended(
     toot_id: str | None,
     smiles: str | None = None,
 ) -> None:
+    """Append a new post to the extended log, using the posted values as the last checked ones."""
     now = datetime.now(UTC).isoformat()
     record: PostRecord = {
         "compound_qid": compound_qid,

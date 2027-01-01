@@ -9,6 +9,7 @@ logger = logging.getLogger("daily_lotus.generate_candidate_cache")
 
 
 def main() -> None:
+    """Write all candidate compound QIDs to ``candidates.json`` in the working directory."""
     logger.info("🧠 Fetching all candidate compound QIDs from Wikidata...")
     qids = get_candidate_qids()
     logger.info("✅ Retrieved %d candidates.", len(qids))

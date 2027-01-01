@@ -228,3 +228,51 @@ def test_get_revisions_follows_continuation() -> None:
 
     revs = wikidata_revisions.get_revisions("Q1", datetime(2025, 1, 1, tzinfo=UTC), request_json=request_json)
     assert [rev["revid"] for rev in revs] == [1, 2, 3]
+
+
+def _string_claim(value: Any) -> dict[str, Any]:
+    return {"mainsnak": {"datavalue": {"value": value}}}
+
+
+@pytest.mark.parametrize(
+    ("claims", "expected"),
+    [
+        ({"P2017": [_string_claim("C[C@H](N)C(=O)O")], "P233": [_string_claim("CC(N)C(=O)O")]}, "C[C@H](N)C(=O)O"),
+        ({"P2017": [{"mainsnak": {"snaktype": "somevalue"}}], "P233": [_string_claim("CCO")]}, "CCO"),
+        ({"P2017": "broken", "P233": None}, None),
+        ([], None),
+    ],
+)
+def test_extract_smiles_prefers_isomeric_and_ignores_malformed_claims(claims: Any, expected: str | None) -> None:
+    assert wikidata_revisions.extract_smiles({"claims": claims}) == expected
+
+
+@pytest.mark.parametrize("data", [{}, {"labels": []}, {"labels": {"en": "x"}}, {"labels": {"en": {"value": 1}}}])
+def test_extract_label_returns_none_for_malformed_payloads(data: dict[str, Any]) -> None:
+    assert wikidata_revisions.extract_label(data) is None
+
+
+@pytest.mark.parametrize(
+    ("bindings", "expected"),
+    [([{"smiles": {"value": "CCO"}}], "CCO"), ([{"smiles": {"value": "not a smiles"}}], ""), ([{}], ""), ([], "")],
+)
+def test_fetch_current_smiles_returns_empty_string_without_valid_smiles(
+    monkeypatch,
+    bindings: list[dict[str, Any]],
+    expected: str,
+) -> None:
+    payload = {"results": {"bindings": bindings}}
+    monkeypatch.setattr(wikidata_query, "SPARQLWrapper", _make_wrapper_cls(lambda endpoint: payload))
+
+    assert wikidata_query.fetch_current_smiles("Q1") == expected
+
+
+def test_fetch_current_labels_defaults_missing_labels_to_empty(monkeypatch) -> None:
+    payload = {"results": {"bindings": [{"compoundLabel": {"value": "ethanol"}}]}}
+    monkeypatch.setattr(wikidata_query, "SPARQLWrapper", _make_wrapper_cls(lambda endpoint: payload))
+
+    assert wikidata_query.fetch_current_labels("Q1", "Q2", "Q3") == {
+        "compound_label": "ethanol",
+        "taxon_label": "",
+        "reference_label": "",
+    }
